@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vincent Elster</title>
+<meta name="description" content="Vincent Elster — Information Systems B.Sc. @ TUM, working student @ Hoffmann Consulting GmbH. Cyber security, automating bureaucracy, cooking.">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+
+  :root {
+    --bg: #0b322f;
+    --ink: #f1ece1;
+    --accent: #c6482c;
+    --measure: 34rem;
+  }
+
+  :root.light {
+    --bg: #f1ece1;
+    --ink: #0b322f;
+  }
+
+  ::selection {
+    background-color: var(--accent);
+    color: #fff;
+  }
+
+  body {
+    margin: 0;
+    padding: 4rem 1.5rem;
+    display: flex;
+    justify-content: center;
+    background-color: var(--bg);
+    color: var(--ink);
+    font: 1rem/1.65 Georgia, "Times New Roman", serif;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  .page { width: 100%; max-width: var(--measure); }
+
+  h1 {
+    margin: 0;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: clamp(2.5rem, 13vw, 5rem);
+    font-weight: 700;
+    line-height: 0.95;
+    letter-spacing: -0.02em;
+    text-align: center;
+    text-transform: uppercase;
+  }
+
+  .tagline {
+    margin: 0.9rem 0 0;
+    opacity: 0.75;
+    font-size: 0.8125rem;
+    letter-spacing: 0.04em;
+    text-align: center;
+  }
+
+  nav { margin: 2.75rem 0; }
+
+  nav ul {
+    display: flex;
+    justify-content: center;
+    gap: 1.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  main p { margin: 0 0 1rem; }
+  main p:last-child { margin-bottom: 0; }
+
+  a {
+    color: var(--ink);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+
+  a:hover { text-decoration-thickness: 2px; }
+
+  a:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 0.25rem;
+  }
+
+  #theme {
+    position: fixed;
+    top: 1rem;
+    right: 1rem;
+    border: 0;
+    padding: 0.5rem;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.75;
+    cursor: pointer;
+  }
+
+  #theme:hover { opacity: 1; }
+
+  #theme:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 0.25rem;
+  }
+</style>
+<script>
+  if (localStorage.getItem('theme') === 'light') {
+    document.documentElement.classList.add('light');
+  }
+</script>
+</head>
+<body>
+  <button type="button" id="theme" aria-label="Toggle light and dark theme">Light</button>
+
+  <div class="page">
+    <header>
+      <h1>Vincent Elster</h1>
+      <p class="tagline">Information Systems B.Sc. @ TUM &middot; Working Student @ Hoffmann Consulting GmbH</p>
+    </header>
+
+    <nav aria-label="Sections">
+      <ul>
+        <li><a href="/work.html">Work</a></li>
+        <li><a href="/text.html">Text</a></li>
+        <li><a href="/food.html">Food</a></li>
+      </ul>
+    </nav>
+
+    <main>
+      <p>You can call me Vince. I am mainly interested in cyber security, automating bureaucracy, and cooking.</p>
+    </main>
+  </div>
+
+  <script>
+    var root = document.documentElement;
+    var theme = document.getElementById('theme');
+
+    function label() {
+      theme.textContent = root.classList.contains('light') ? 'Dark' : 'Light';
+    }
+
+    theme.addEventListener('click', function () {
+      var light = root.classList.toggle('light');
+      label();
+      localStorage.setItem('theme', light ? 'light' : 'dark');
+    });
+
+    label();
+  </script>
+</body>
+</html>
