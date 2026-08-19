@@ -1,0 +1,128 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+:root {
+  --bg: #0b322f;
+  --ink: #f1ece1;
+  --accent: #c6482c;
+  --measure: 34rem;
+}
+
+:root.light {
+  --bg: #f1ece1;
+  --ink: #0b322f;
+}
+
+::selection {
+  background-color: var(--accent);
+  color: #fff;
+}
+
+body {
+  margin: 0;
+  padding: 4rem 1.5rem;
+  display: flex;
+  justify-content: center;
+  background-color: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.65 Georgia, "Times New Roman", serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+.page { width: 100%; max-width: var(--measure); }
+
+h1, .site {
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+}
+
+/* Home page */
+.name {
+  margin: 0;
+  font-size: clamp(2.5rem, 13vw, 5rem);
+  line-height: 0.95;
+  text-align: center;
+}
+
+/* Sub-pages */
+.site {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.site a { text-decoration: none; }
+.site a:hover { text-decoration: underline; }
+
+main h1 {
+  margin: 0 0 1.5rem;
+  font-size: 1.75rem;
+}
+
+.tagline {
+  margin: 0.9rem 0 0;
+  opacity: 0.75;
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+nav { margin: 2.75rem 0; }
+
+nav ul {
+  display: flex;
+  justify-content: center;
+  gap: 1.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+nav [aria-current="page"] {
+  text-decoration: none;
+  opacity: 0.6;
+}
+
+main p { margin: 0 0 1rem; }
+main p:last-child { margin-bottom: 0; }
+
+a {
+  color: var(--ink);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+a:hover { text-decoration-thickness: 2px; }
+
+a:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 0.25rem;
+}
+
+#theme {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  border: 0;
+  padding: 0.5rem;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+#theme::after { content: "Light"; }
+:root.light #theme::after { content: "Dark"; }
+
+#theme:hover { opacity: 1; }
+
+#theme:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 0.25rem;
+}
