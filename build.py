@@ -20,7 +20,7 @@ DRAFTS = ROOT / "drafts"
 DIST = ROOT / "dist"
 STATIC = ROOT / "static"
 INCLUDE_DRAFTS = "--drafts" in sys.argv
-ASSETS = ["style.css", "theme.js", "nav.js"]
+ASSETS = ["style.css", "theme.js", "nav.js", "robots.txt"]
 
 SITE_NAME = "Vincent Elster"
 SECTIONS = [("work", "Work", "w"), ("text", "Text", "t"), ("food", "Food", "f")]
@@ -66,12 +66,12 @@ def indent(html, spaces=6):
     return "\n".join(pad + line if line else line for line in html.splitlines())
 
 
-def nav_html(current, exact):
+def nav_html(current):
     items = []
     for slug, label, key in SECTIONS:
-        attrs = f' accesskey="{key}" data-key="{key}"'
+        attrs = f' data-key="{key}"'
         if slug == current:
-            attrs += ' aria-current="page"' if exact else ' aria-current="true"'
+            attrs += ' aria-current="page"'
         items.append(
             f'        <li><a href="/{slug}/"{attrs}>'
             f"<kbd>{label[0]}</kbd>{label[1:]}</a></li>"
@@ -79,13 +79,13 @@ def nav_html(current, exact):
     return "\n".join(items)
 
 
-def render(template, *, title, description, header, current, main, exact=True):
+def render(template, *, title, description, header, current, main):
     values = {
         "title": escape(title),
         "description": escape(description),
         "theme_script": THEME_SCRIPT,
         "header": header,
-        "nav": nav_html(current, exact),
+        "nav": nav_html(current),
         "main": main,
     }
     return PLACEHOLDER.sub(lambda m: values[m.group(1)], template)
@@ -202,7 +202,7 @@ def main():
     drafted = 0
 
     site_header = (
-        f'      <p class="site"><a href="/" accesskey="v" data-key="v">'
+        f'      <p class="site"><a href="/" data-key="v">'
         f"<kbd>V</kbd>{escape(SITE_NAME)[1:]}</a></p>"
     )
 
@@ -245,9 +245,8 @@ def main():
                     title=f'{prefix}{post["title"]} — {SITE_NAME}',
                     description=post["description"],
                     header=site_header,
-                    current=section,
+                    current="",
                     main="\n".join(parts),
-                    exact=False,
                 ),
             )
             pages += 1
