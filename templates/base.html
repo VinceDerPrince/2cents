@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="stylesheet" href="/style.css">
+<script>{{theme_script}}</script>
+</head>
+<body>
+  <button type="button" id="theme" aria-label="Toggle light and dark theme"></button>
+
+  <div class="page">
+    <header>
+{{header}}
+    </header>
+
+    <nav aria-label="Sections">
+      <ul>
+{{nav}}
+      </ul>
+    </nav>
+
+    <main>
+{{main}}
+    </main>
+  </div>
+
+  <script src="/theme.js"></script>
+  <script src="/nav.js"></script>
+</body>
+</html>

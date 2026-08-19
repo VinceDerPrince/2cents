@@ -7,6 +7,7 @@
   --measure: 34rem;
   --cap-press-fill: rgba(241, 236, 225, 0.13);
   --cap-press-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  --well: rgba(241, 236, 225, 0.07);
 }
 
 :root.light {
@@ -14,6 +15,7 @@
   --ink: #0b322f;
   --cap-press-fill: transparent;
   --cap-press-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+  --well: rgba(11, 50, 47, 0.06);
 }
 
 ::selection {
@@ -112,6 +114,98 @@ kbd {
 
 main p { margin: 0 0 1rem; }
 main p:last-child { margin-bottom: 0; }
+
+.meta {
+  margin: -1rem 0 1.75rem;
+  opacity: 0.6;
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+}
+
+main h2, main h3 {
+  margin: 2.25rem 0 0.75rem;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+main h2 { font-size: 1.25rem; }
+main h3 { font-size: 1rem; }
+
+main ul, main ol {
+  margin: 0 0 1rem;
+  padding-left: 1.25rem;
+}
+
+main li { margin-bottom: 0.35rem; }
+
+blockquote {
+  margin: 1.75rem 0;
+  padding-left: 1.25rem;
+  border-left: 2px solid var(--accent);
+  font-style: italic;
+}
+
+code {
+  padding: 0.1em 0.3em;
+  border-radius: 0.2rem;
+  background-color: var(--well);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125em;
+}
+
+pre {
+  margin: 1.75rem 0;
+  padding: 1rem;
+  border-radius: 0.25rem;
+  background-color: var(--well);
+  overflow-x: auto;
+}
+
+pre code {
+  padding: 0;
+  background: none;
+}
+
+main img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+main hr {
+  margin: 2.5rem 0;
+  border: 0;
+  border-top: 1px solid currentColor;
+  opacity: 0.25;
+}
+
+.posts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.posts li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  margin-bottom: 0.6rem;
+}
+
+.posts kbd {
+  font-size: 0.8125rem;
+  opacity: 0.55;
+}
+
+.posts a:hover kbd { opacity: 1; }
+
+.posts time {
+  opacity: 0.6;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
 
 a {
   color: var(--ink);

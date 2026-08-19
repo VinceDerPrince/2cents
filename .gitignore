@@ -1,0 +1,5 @@
+dist/
+drafts/
+.venv/
+__pycache__/
+.DS_Store
