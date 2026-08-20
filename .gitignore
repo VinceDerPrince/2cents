@@ -1,5 +1,6 @@
 dist/
 drafts/
+.wrangler/
 .venv/
 __pycache__/
 .DS_Store
