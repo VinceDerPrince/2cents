@@ -758,8 +758,9 @@
       }
       return { pts: pts, len: len };
     });
-    // Last, the key cap: a rounded box drawn round the V, overshooting its start.
-    var box = [], x0 = -0.14, x1 = 0.47, y0 = -0.04, y1 = 1.0, r = 0.1, len = 0;
+    // Last, the key cap: a rounded box drawn round the V (hook, stem and the tall
+    // right arm with its curl), overshooting its start.
+    var box = [], x0 = -0.1, x1 = 0.98, y0 = 0.03, y1 = 1.0, r = 0.14, len = 0;
     var corners = [[x1 - r, y0 + r, -Math.PI / 2], [x1 - r, y1 - r, 0], [x0 + r, y1 - r, Math.PI / 2], [x0 + r, y0 + r, Math.PI]];
     box.push({ x: x0 + r, y: y0 });
     corners.forEach(function (c) {
@@ -768,7 +769,7 @@
         box.push({ x: c[0] + Math.cos(a) * r, y: c[1] + Math.sin(a) * r });
       }
     });
-    box.push({ x: x0 + r + 0.12, y: y0 + 0.012 });
+    box.push({ x: x0 + r + 0.2, y: y0 + 0.015 });
     var pts = [];
     box.forEach(function (b, i) {
       var prev = pts[pts.length - 1], wob = (hash(i, 41) - 0.5) * 0.015;
