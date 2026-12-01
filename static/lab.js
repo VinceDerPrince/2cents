@@ -414,11 +414,14 @@
   // ---- Almond Blossom (Van Gogh, 1890), grown in 3D at the foot of the page ----
   // Units are u (100 u = canvas height); z runs away from the viewer.
 
-  var almond = null, petals = [], wind = 0, lastWind = null, gusts = [];
+  var almond = null, almondBorn = 0, petals = [];
+  var windLevel = 0, windDir = 1, windPhase = 0, lastPointer = null;
 
-  // Gnarled branches rising from the ground, side shoots, twigs, blossoms on spurs and tips.
+  // As in the painting: long gnarled branches entering from the bottom corners
+  // and spreading diagonally across, kinked at every node, side shoots
+  // alternating, twigs ending in blossom. Every piece notes when it grows in.
   function growAlmond(W) {
-    var segs = [], blooms = [], seed = 7;
+    var segs = [], blooms = [], seed = 7, GROW = Math.max(45, W / 8);
     function rnd() {
       seed = (seed * 16807) % 2147483647;
       return seed / 2147483647;
@@ -427,7 +430,7 @@
       var c = Math.cos(a), s = Math.sin(a);
       return [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]];
     }
-    function bloom(at, reach, trunk) {
+    function bloom(at, reach, trunk, delay) {
       blooms.push({
         c: vadd(at, [(rnd() - 0.5) * 5, (rnd() - 0.5) * 5, (rnd() - 0.5) * 6]),
         n: vnorm([(rnd() - 0.5) * 2, (rnd() - 0.5) * 2, -0.5 - rnd()]),
@@ -435,37 +438,41 @@
         bud: rnd() < 0.18,
         spin: rnd() * 6.28,
         reach: reach,
-        trunk: trunk
+        trunk: trunk,
+        born: delay + reach / GROW + 0.2 + rnd() * 0.9
       });
     }
-    function grow(p, dir, len, thick, level, reach, trunk) {
-      var steps = [6, 4, 3][level];
+    function grow(p, dir, len, thick, level, reach, trunk, delay) {
+      var steps = [main, 5, 3][level], kink = rnd() < 0.5 ? -1 : 1, side = kink;
       for (var k = 0; k < steps; k++) {
-        dir = vnorm(vadd(dir, [(rnd() - 0.5) * 0.55, (rnd() - 0.5) * 0.55, (rnd() - 0.5) * 0.3]));
-        if (dir[1] > -0.15) dir = vnorm(vadd(dir, [0, -0.4, 0]));
-        var q = vadd(p, vmul(dir, len * (0.8 + rnd() * 0.4))), next = thick * 0.86;
-        if (q[1] < 6) break;
-        segs.push({ a: p, b: q, w: (thick + next) * 0.65, reach: reach, reach2: reach + len, trunk: trunk });
-        reach += len;
-        if (level < 2 && rnd() < 0.55) {
-          var side = rnd() < 0.5 ? -1 : 1;
-          var child = vnorm(vadd(turn(dir, side * (0.5 + rnd() * 0.5)), [0, 0, (rnd() - 0.5) * 0.8]));
-          grow(q, child, len * 0.7, next * 0.6, level + 1, reach, trunk);
+        kink = -kink;
+        dir = vnorm(vadd(turn(dir, kink * (0.12 + rnd() * 0.2)), [0, 0, (rnd() - 0.5) * 0.25]));
+        // Stay inside the band: shy of the top edge, never back into the ground.
+        if (p[1] < 32) dir = vnorm(vadd(dir, [0, 0.45, 0]));
+        if (p[1] > 80 && dir[1] > -0.2) dir = vnorm(vadd(dir, [0, -0.3, 0]));
+        var seg = len * (0.8 + rnd() * 0.4), q = vadd(p, vmul(dir, seg)), next = thick * (level ? 0.84 : 0.9);
+        segs.push({ a: p, b: q, w: (thick + next) * 0.65, reach: reach, reach2: reach + seg, trunk: trunk, born: delay + reach / GROW, dur: seg / GROW });
+        reach += seg;
+        if (level < 2 && k > 0 && rnd() < (level ? 0.5 : 0.7)) {
+          side = -side;
+          var child = vnorm(vadd(turn(dir, side * (0.6 + rnd() * 0.5)), [0, 0, (rnd() - 0.5) * 0.8]));
+          grow(q, child, len * 0.6, next * 0.6, level + 1, reach, trunk, delay);
         }
-        if (level >= 1) for (var b = Math.floor(rnd() * 3); b > 0; b--) bloom(q, reach, trunk);
+        if (level >= 1) for (var b = Math.floor(rnd() * 3); b > 0; b--) bloom(q, reach, trunk, delay);
         p = q;
         thick = next;
       }
-      for (var tip = 2 + Math.floor(rnd() * 3); tip > 0; tip--) bloom(p, reach, trunk);
+      for (var tip = 2 + Math.floor(rnd() * 3); tip > 0; tip--) bloom(p, reach, trunk, delay);
     }
-    grow([-10, 104, 10], vnorm([0.7, -0.7, 0.05]), 14, 5, 0, 0, 0);
-    grow([W + 10, 104, -10], vnorm([-0.7, -0.7, 0.1]), 13, 4.5, 0, 0, 1);
-    var rising = Math.max(2, Math.round(W / 170));
-    for (var i = 0; i < rising; i++) {
-      var x0 = (W * (i + 0.5)) / rising + (rnd() - 0.5) * 40;
-      grow([x0, 106, 15 + rnd() * 40], vnorm([(i % 2 ? 0.4 : -0.4), -1, 0]), 13, 4.2, 0, 0, 2 + i);
+    // Main branches long enough that the two from each corner meet across their span.
+    var pairs = Math.max(1, Math.round(W / 600)), main = Math.max(8, Math.round((W / pairs) * 0.045));
+    for (var i = 0; i < pairs; i++) {
+      var x0 = (W * i) / pairs, x1 = (W * (i + 1)) / pairs;
+      grow([x0 - 8, 104, 8], vnorm([0.8, -0.6, 0]), 15, 5, 0, 0, i * 3, i * 0.3);
+      grow([x1 + 8, 100, -12], vnorm([-0.85, -0.5, 0.05]), 14, 4.5, 0, 0, i * 3 + 1, 0.5 + i * 0.3);
+      grow([x0 + (x1 - x0) * 0.35, 106, 45], vnorm([0.5, -0.85, 0]), 12, 3.5, 0, 0, i * 3 + 2, 1 + i * 0.3);
     }
-    return { W: W, segs: segs, blooms: blooms.slice(0, 380) };
+    return { W: W, segs: segs, blooms: blooms };
   }
 
   // A shared kit for pictures drawn with canvas paths: every shape also lands on
@@ -533,6 +540,8 @@
     var PAGE = root.classList.contains('light') ? 1 : 0;
     var BR = PAGE ? [0.02, 0.16, 0.34] : [0.75, 0.3, 0.6];
     if (!almond || almond.W !== Math.round(W)) almond = growAlmond(Math.round(W));
+    if (!almondBorn) almondBorn = performance.now();
+    var age = still ? Infinity : (performance.now() - almondBorn) / 1000;
 
     function line(x1, y1, x2, y2, width, v) {
       pen.strokeStyle = rgb(v);
@@ -565,26 +574,18 @@
       pen.stroke();
     }
 
-    // The pointer is the wind: along its path it leaves puffs that push whatever
-    // they reach, tips most and roots not at all. Each puff dies away with a
-    // swing back past rest, so the branches spring rather than drift home.
-    if (react && local) {
-      var pu = { x: local.x / s, y: local.y / s };
-      if (lastWind && Math.hypot(pu.x - lastWind.x, pu.y - lastWind.y) > 0.5) {
-        gusts.push({ x: pu.x, y: pu.y, vx: (pu.x - lastWind.x) * 0.8, vy: (pu.y - lastWind.y) * 0.8, age: 0 });
-      }
-      lastWind = pu;
-    } else {
-      lastWind = null;
+    // The pointer is the wind: how fast it moves sets how hard it blows, the way
+    // it moves sets the lean. The whole tree answers together, eased, no springs.
+    var speed = 0, vx = 0;
+    if (react && lastPointer && dt > 0) {
+      vx = ((pointer.tx - lastPointer.x) * innerWidth) / dt;
+      speed = Math.hypot(vx, ((pointer.ty - lastPointer.y) * innerHeight) / dt);
     }
-    wind = 0;
-    gusts = gusts.filter(function (g) {
-      g.age += dt;
-      g.k = Math.exp(-g.age * 2.2) * Math.cos(g.age * 5);
-      wind += Math.hypot(g.vx, g.vy) * Math.exp(-g.age * 2.2) * 0.02;
-      return g.age < 2;
-    }).slice(-24);
-    wind = Math.min(3, wind);
+    lastPointer = { x: pointer.tx, y: pointer.ty };
+    var level = Math.min(1, speed / 2500);
+    windLevel += (level - windLevel) * (1 - Math.pow(level > windLevel ? 0.03 : 0.5, dt));
+    if (speed > 60) windDir += (vx / speed - windDir) * (1 - Math.pow(0.05, dt));
+    windPhase += dt * (0.9 + windLevel * 4);
 
     var F = 220, CX = W / 2, CY = 60, CZ = 20;
     var LIGHT = vnorm([-0.5, -0.7, -0.5]);
@@ -600,58 +601,49 @@
       pin.x = Math.round((screen[0] - home[0]) * s);
       pin.y = Math.round((screen[1] - home[1]) * s);
     }
-    // The pointer's push at p, from every live puff within reach.
-    function blowAt(p) {
-      var r = project(p), bx = 0, by = 0;
-      for (var i = 0; i < gusts.length; i++) {
-        var g = gusts[i], f = g.k * Math.exp(-(Math.pow(r[0] - g.x, 2) + Math.pow(r[1] - g.y, 2)) / 900);
-        bx += g.vx * f;
-        by += g.vy * f;
-      }
-      return [Math.max(-30, Math.min(30, bx)), Math.max(-30, Math.min(30, by))];
-    }
-
-    // A breeze always, plus the pointer's push where it passes.
-    function sway(p, reach, trunk) {
-      var flex = Math.pow(reach / 100, 1.5), amp = flex * 1.2, ph = trunk * 1.7, push = blowAt(p);
+    // Every branch bends the same way, tips most, roots not at all; the flutter
+    // quickens and widens as the wind picks up.
+    function sway(reach, trunk) {
+      var flex = Math.pow(reach / 100, 1.5), ph = trunk * 1.7 + reach * 0.04;
       return [
-        Math.sin(t * 0.9 + ph + reach * 0.04) * amp + push[0] * flex * 0.6,
-        Math.cos(t * 0.7 + ph + reach * 0.03) * amp * 0.4 + push[1] * flex * 0.3,
+        flex * (Math.sin(windPhase + ph) * (1.2 + windLevel * 2) + windDir * windLevel * 7),
+        flex * (Math.cos(windPhase * 0.8 + ph) * (0.5 + windLevel) + windLevel * 1.5),
         0
       ];
     }
 
-    // Petals shaken loose where the wind blows; they ride the gust, then tumble down.
-    if (petals.length < 40 && Math.random() < dt * (0.3 + wind * 6)) {
+    // Petals shaken loose, more in a stronger wind; they ride it, then tumble down.
+    if (petals.length < 40 && Math.random() < dt * (0.3 + windLevel * 8)) {
       var src = almond.blooms[Math.floor(Math.random() * almond.blooms.length)];
-      for (var tries = 0; tries < 8 && wind > 0.2 && Math.abs(blowAt(src.c)[0]) < 2; tries++) {
-        src = almond.blooms[Math.floor(Math.random() * almond.blooms.length)];
-      }
-      if (!src.bud) {
+      if (!src.bud && age > src.born + 1) {
         petals.push({
-          p: vadd(src.c, sway(src.c, src.reach, src.trunk)),
-          v: [blowAt(src.c)[0] * 0.5, 4 + Math.random() * 3, (Math.random() - 0.5) * 4],
+          p: vadd(src.c, sway(src.reach, src.trunk)),
+          v: [windDir * windLevel * 25, 4 + Math.random() * 3, (Math.random() - 0.5) * 4],
           spin: Math.random() * 6.28, spinV: 2 + Math.random() * 3, r: src.r * 0.5
         });
       }
     }
     petals = petals.filter(function (pt) {
-      var blow = blowAt(pt.p), strong = Math.min(1, Math.hypot(blow[0], blow[1]) / 10);
-      pt.v[0] += (blow[0] * 3 - pt.v[0] * 0.3) * dt;
-      pt.v[1] += (blow[1] * 3 + (5 - pt.v[1]) * 0.3) * dt;
+      pt.v[0] += (windDir * windLevel * 25 - pt.v[0]) * 0.8 * dt;
       pt.p = vadd(pt.p, vmul([pt.v[0] + Math.sin(t * 2 + pt.spin) * 2, pt.v[1], pt.v[2]], dt));
-      pt.spin += pt.spinV * dt * (1 + strong * 3);
+      pt.spin += pt.spinV * dt * (1 + windLevel * 3);
       return pt.p[1] < 108 && pt.p[0] > -40 && pt.p[0] < W + 40;
     });
 
+    // Growing in: each branch extends from its parent's tip, then its blossoms open.
     var items = [];
     almond.segs.forEach(function (sg) {
-      var a = project(vadd(sg.a, sway(sg.a, sg.reach, sg.trunk))), b = project(vadd(sg.b, sway(sg.b, sg.reach2, sg.trunk)));
-      items.push({ z: (a[2] + b[2]) / 2, seg: sg, a: a, b: b });
+      var g = Math.min(1, (age - sg.born) / sg.dur);
+      if (!(g > 0)) return;
+      var end = vadd(sg.a, vmul(vsub(sg.b, sg.a), g));
+      var a = project(vadd(sg.a, sway(sg.reach, sg.trunk))), b = project(vadd(end, sway(sg.reach + (sg.reach2 - sg.reach) * g, sg.trunk)));
+      items.push({ z: (a[2] + b[2]) / 2, seg: sg, a: a, b: b, mid: vmul(vadd(sg.a, end), 0.5) });
     });
     almond.blooms.forEach(function (bl) {
-      var c = vadd(bl.c, sway(bl.c, bl.reach, bl.trunk));
-      items.push({ z: project(c)[2], bloom: bl, c: c });
+      var o = Math.min(1, (age - bl.born) / 0.8);
+      if (!(o > 0)) return;
+      var c = vadd(bl.c, sway(bl.reach, bl.trunk));
+      items.push({ z: project(c)[2], bloom: bl, c: c, open: 1 - Math.pow(1 - o, 3) });
     });
     petals.forEach(function (pt) { items.push({ z: project(pt.p)[2], petal: pt }); });
     items.sort(function (p, q) { return q.z - p.z; });
@@ -677,20 +669,21 @@
       if (it.seg) {
         var sg = it.seg, k = (it.a[3] + it.b[3]) / 2, a = it.a, b = it.b;
         var mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        pinTo(mid, project(vmul(vadd(sg.a, sg.b), 0.5)), false);
+        pinTo(mid, project(it.mid), false);
         line(a[0], a[1], b[0], b[1], (sg.w + 1.2) * k, mix(BR[0], f));
         line(a[0], a[1], b[0], b[1], sg.w * k, mix(BR[1], f));
         line(a[0] - 0.4 * k, a[1] - 0.4 * k, b[0] - 0.4 * k, b[1] - 0.4 * k, sg.w * 0.3 * k, mix(BR[2], f));
       } else if (it.bloom) {
-        var bl = it.bloom, pc = project(it.c);
+        var bl = it.bloom, pc = project(it.c), r = bl.r * it.open;
         pinTo(pc, project(bl.c), true);
-        if (bl.bud) {
-          dot(pc[0], pc[1], bl.r * 0.5 * pc[3] + 0.4, mix(0.12, f));
-          dot(pc[0], pc[1], bl.r * 0.42 * pc[3], mix(0.95, f));
-          dot(pc[0], pc[1] + bl.r * 0.3 * pc[3], bl.r * 0.2 * pc[3], mix(0.2, f));
+        if (bl.bud || it.open < 0.45) {
+          var br = bl.bud ? r : bl.r * 0.45;
+          dot(pc[0], pc[1], br * 0.5 * pc[3] + 0.4, mix(0.12, f));
+          dot(pc[0], pc[1], br * 0.42 * pc[3], mix(0.95, f));
+          dot(pc[0], pc[1] + br * 0.3 * pc[3], br * 0.2 * pc[3], mix(0.2, f));
         } else {
-          for (var k2 = 0; k2 < 5; k2++) petal(it.c, bl.n, bl.spin + (k2 * Math.PI * 2) / 5, bl.r, f);
-          dot(pc[0], pc[1], bl.r * 0.22 * pc[3], mix(0.15, f));
+          for (var k2 = 0; k2 < 5; k2++) petal(it.c, bl.n, bl.spin + (k2 * Math.PI * 2) / 5, r, f);
+          dot(pc[0], pc[1], r * 0.22 * pc[3], mix(0.15, f));
         }
       } else {
         var pt = it.petal, pp = project(pt.p);
