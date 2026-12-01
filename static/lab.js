@@ -23,7 +23,7 @@
   function load() {
     try {
       var saved = Object.assign({}, defaults, JSON.parse(localStorage.getItem('lab')));
-      if (['section', 'almond', 'coffee', 'sky', 'pond', 'globe'].indexOf(saved.scene) < 0) saved.scene = defaults.scene;
+      if (['section', 'almond', 'coffee', 'pen', 'board', 'sky', 'pond', 'globe'].indexOf(saved.scene) < 0) saved.scene = defaults.scene;
       return saved;
     } catch (e) {
       return Object.assign({}, defaults);
@@ -384,7 +384,8 @@
   // ---- pictures: one per section, standing on the page with no background ----
   // Each returns lum plus alpha; uncovered pixels stay transparent.
 
-  var PICTURES = { '': 'almond', work: 'coffee' };
+  var PICTURES = { '': 'almond', work: 'coffee', text: 'pen', food: 'board' };
+  var SCENE_OF = { almond: almondScene, coffee: coffeeScene, pen: penScene, board: boardScene };
 
   function pictureView() {
     if (state.scene !== 'section') return state.scene;
@@ -519,9 +520,57 @@
         return true;
       }
     });
+    // Drawing helpers, in u (100 u = canvas height).
+    var s = h / 100;
+    function trace(pts) {
+      pen.beginPath();
+      pen.moveTo(pts[0][0] * s, pts[0][1] * s);
+      for (var i = 1; i < pts.length; i++) pen.lineTo(pts[i][0] * s, pts[i][1] * s);
+      pen.closePath();
+    }
+    function rim(v, width) {
+      if (v === null || v === undefined) return;
+      pen.strokeStyle = rgb(v);
+      pen.lineWidth = Math.max(1, (width || 0) * s);
+      pen.stroke();
+    }
     return {
       pen: pen,
       pin: pin,
+      line: function (x1, y1, x2, y2, width, v) {
+        pen.strokeStyle = rgb(v);
+        pen.lineWidth = Math.max(0.8, width * s);
+        pen.beginPath();
+        pen.moveTo(x1 * s, y1 * s);
+        pen.lineTo(x2 * s, y2 * s);
+        pen.stroke();
+      },
+      // Anything under a pixel becomes one crisp pixel; antialiased specks dither away.
+      dot: function (x, y, radius, v) {
+        pen.fillStyle = rgb(v);
+        if (radius * s < 0.9) {
+          pen.fillRect(Math.round(x * s), Math.round(y * s), 1, 1);
+          return;
+        }
+        pen.beginPath();
+        pen.arc(x * s, y * s, radius * s, 0, Math.PI * 2);
+        pen.fill();
+      },
+      poly: function (pts, v, edge, width) {
+        trace(pts);
+        pen.fillStyle = rgb(v);
+        pen.fill();
+        rim(edge, width);
+      },
+      // A polygon shaded by a linear gradient from `a` to `b`: stops are [offset, lum].
+      shade: function (pts, a, b, stops, edge, width) {
+        var g = ctx.createLinearGradient(a[0] * s, a[1] * s, b[0] * s, b[1] * s);
+        stops.forEach(function (st) { g.addColorStop(st[0], rgb(st[1])); });
+        trace(pts);
+        pen.fillStyle = g;
+        pen.fill();
+        rim(edge, width);
+      },
       read: function () {
         var data = ctx.getImageData(0, 0, w, h).data, lum = new Float32Array(w * h), alpha = new Float32Array(w * h);
         for (var i = 0; i < lum.length; i++) {
@@ -543,36 +592,7 @@
     if (!almondBorn) almondBorn = performance.now();
     var age = still ? Infinity : (performance.now() - almondBorn) / 1000;
 
-    function line(x1, y1, x2, y2, width, v) {
-      pen.strokeStyle = rgb(v);
-      pen.lineWidth = Math.max(0.8, width * s);
-      pen.beginPath();
-      pen.moveTo(x1 * s, y1 * s);
-      pen.lineTo(x2 * s, y2 * s);
-      pen.stroke();
-    }
-    // Anything under a pixel becomes one crisp pixel; antialiased specks dither away.
-    function dot(x, y, radius, v) {
-      pen.fillStyle = rgb(v);
-      if (radius * s < 0.9) {
-        pen.fillRect(Math.round(x * s), Math.round(y * s), 1, 1);
-        return;
-      }
-      pen.beginPath();
-      pen.arc(x * s, y * s, radius * s, 0, Math.PI * 2);
-      pen.fill();
-    }
-    function poly(pts, v, rim) {
-      pen.beginPath();
-      pen.moveTo(pts[0][0] * s, pts[0][1] * s);
-      for (var i = 1; i < pts.length; i++) pen.lineTo(pts[i][0] * s, pts[i][1] * s);
-      pen.closePath();
-      pen.fillStyle = rgb(v);
-      pen.fill();
-      pen.strokeStyle = rgb(rim);
-      pen.lineWidth = 1;
-      pen.stroke();
-    }
+    var line = kit.line, dot = kit.dot, poly = kit.poly;
 
     // The pointer is the wind: how fast it moves sets how hard it blows, the way
     // it moves sets the lean. The whole tree answers together, eased, no springs.
@@ -694,6 +714,296 @@
       }
     });
     pen.lineCap = 'butt';
+    pin.hot = false;
+    pin.x = pin.y = 0;
+    return kit.read();
+  }
+
+  // ---- fountain pen (Text): held by the pointer it writes where you move;
+  // left alone it writes cursive of its own. The nib is cut at an angle, so
+  // the line swells and thins with direction. Wet ink is Bayer, and as it
+  // dries it turns to blue noise and fades back into the page. ----
+
+  var quill = { x: 30, y: 60, lift: 1, lean: 0, ink: [], stroke: 0, idle: 0, auto: 0 };
+
+  function penScene(w, h, t) {
+    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
+    var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still, now = performance.now() / 1000;
+    var PAGE = root.classList.contains('light') ? 1 : 0, INK = PAGE ? 0.03 : 0.97, EDGE = PAGE ? 0.02 : 0.75;
+    // A black pen on a light page, a silver one on a dark page.
+    var BODY = PAGE ? 0.14 : 0.5, SHINE = PAGE ? 0.62 : 0.95;
+    var q = quill, held = react && local, tx = q.x, ty = q.y, down = false;
+
+    if (held) {
+      q.idle = 0;
+      tx = local.x / s;
+      ty = local.y / s;
+      down = true;
+    } else if ((q.idle += dt) > 1.2 || !react) {
+      // Cursive: a trochoid's loops along a line, the letters varying in height.
+      q.auto += dt;
+      var x0 = W * 0.2, span = W * 0.6, a = 1.7, speed = 16, period = span / speed + 1.4, k = q.auto % period;
+      if (k < span / speed) {
+        var phi = (k * speed) / a, row = Math.floor(q.auto / period);
+        var tall = 5 + 9 * vnoise(phi * 0.35, row * 3.1);
+        tx = x0 + a * phi - 3.4 * Math.sin(phi);
+        ty = 66 - tall * 0.5 * (1 - Math.cos(phi));
+        down = true;
+      } else {
+        tx = x0;
+        ty = 66;
+      }
+    }
+    var follow = down ? 1 : 1 - Math.pow(1e-3, dt);
+    var nx = q.x + (tx - q.x) * follow, ny = q.y + (ty - q.y) * follow;
+    var vx = dt ? (nx - q.x) / dt : 0;
+    var wasDown = q.lift < 0.15;
+    q.lift += ((down ? 0 : 1) - q.lift) * (1 - Math.pow(1e-4, dt));
+    q.lean += (Math.max(-0.3, Math.min(0.3, vx * 0.004)) - q.lean) * (1 - Math.pow(0.01, dt));
+    if (q.lift < 0.15) {
+      if (!wasDown) q.stroke++;
+      var last = q.ink[q.ink.length - 1];
+      if (!last || last.stroke !== q.stroke || Math.hypot(nx - last.x, ny - last.y) > 0.3) {
+        var dir = last && last.stroke === q.stroke ? Math.atan2(ny - last.y, nx - last.x) : 0;
+        q.ink.push({ x: nx, y: ny, at: now, stroke: q.stroke, w: 0.45 + 1.4 * Math.abs(Math.sin(dir + 0.8)) });
+      }
+    }
+    q.x = nx;
+    q.y = ny;
+    q.ink = q.ink.filter(function (p) { return now - p.at < 9; }).slice(-2500);
+
+    // Ink: wet, drying, fading. Dry ink is ground; the wet line is the object of interest.
+    pen.lineCap = 'round';
+    for (var i = 1; i < q.ink.length; i++) {
+      var p0 = q.ink[i - 1], p1 = q.ink[i];
+      if (p0.stroke !== p1.stroke) continue;
+      var age = now - p1.at, dry = smooth(1.2, 3, age), fade = smooth(5, 9, age);
+      pin.hot = dry < 0.5;
+      line(p0.x, p0.y, p1.x, p1.y, (p0.w + p1.w) / 2, INK + (PAGE - INK) * (0.4 * dry + 0.6 * fade));
+    }
+    pen.lineCap = 'butt';
+
+    // The pen, leaning up and to the right, lifting off the page when it is not writing.
+    var lift = q.lift * 5, ang = 0.55 + q.lean;
+    var dx = Math.sin(ang), dy = -Math.cos(ang), px = Math.cos(ang), py = Math.sin(ang);
+    var nib = [q.x, q.y - lift];
+    function at(d, off) { return [nib[0] + dx * d + px * off, nib[1] + dy * d + py * off]; }
+    function band(d0, d1, w0, w1, base, hi) {
+      var pts = [at(d0, -w0 / 2), at(d1, -w1 / 2), at(d1, w1 / 2), at(d0, w0 / 2)], mid = (d0 + d1) / 2, wm = (w0 + w1) / 2;
+      kit.shade(pts, at(mid, -wm / 2), at(mid, wm / 2), [[0, base * 0.3], [0.3, hi], [0.55, base], [1, base * 0.2]], EDGE);
+    }
+    // Its shadow, on a light page: joined to the nib while writing, apart when lifted.
+    if (PAGE) {
+      var sa = ang + 0.45, sdx = Math.sin(sa), sdy = -Math.cos(sa), spx = Math.cos(sa), spy = Math.sin(sa);
+      var sb = [q.x + q.lift * 6, q.y + q.lift * 3];
+      pin.hot = false;
+      poly([
+        [sb[0], sb[1]],
+        [sb[0] + sdx * 60 - spx * 3.6, sb[1] + sdy * 60 - spy * 3.6],
+        [sb[0] + sdx * 60 + spx * 3.6, sb[1] + sdy * 60 + spy * 3.6]
+      ], 0.62);
+    }
+    pin.hot = true;
+    pin.x = Math.round(nib[0] * s);
+    pin.y = Math.round(nib[1] * s);
+    band(23, 58, 6.4, 6.8, BODY, SHINE);
+    band(58, 64, 6.8, 5.4, BODY, SHINE);
+    dot(at(64, 0)[0], at(64, 0)[1], 2.6, BODY);
+    band(21, 23, 6.2, 6.4, 0.85, 1);
+    band(9, 21, 4.4, 5.8, BODY * 1.2, SHINE * 0.9);
+    // Clip, on the side facing the light.
+    var c0 = at(36, -2.4), c1 = at(60, -2.4);
+    line(c0[0], c0[1], c1[0], c1[1], 1, 0.95);
+    dot(c0[0], c0[1], 1, 0.95);
+    // Nib: steel, a slit and a breather hole.
+    kit.shade([nib, at(10, -2.4), at(11, 0), at(10, 2.4)], at(6, -2.4), at(6, 2.4), [[0, 0.55], [0.35, 1], [1, 0.45]], EDGE);
+    var s0 = at(0.6, 0), s1 = at(6.5, 0);
+    line(s0[0], s0[1], s1[0], s1[1], 0.35, 0.05);
+    dot(s1[0], s1[1], 0.7, 0.05);
+    pin.hot = false;
+    pin.x = pin.y = 0;
+    return kit.read();
+  }
+
+  // ---- cutting board (Food): a cucumber, and a knife held by the pointer.
+  // Bring the knife down through the cucumber to cut it; thin slices tip
+  // over. Left alone, it chops by itself, and when it is all sliced, the
+  // board is swept and a new cucumber rolls on. The board is ground (blue
+  // noise); cucumber and knife are objects of interest (Bayer). ----
+
+  var CUKE = { start: -38, end: 10, r: 7 }, kitchen = null;
+
+  function freshKitchen() {
+    return { logs: [{ x0: CUKE.start, x1: CUKE.end, off: -150, to: 0 }], slices: [], kx: 40, ky: 26, idle: 0, auto: 0, sweep: 0 };
+  }
+
+  function hull(pts) {
+    pts = pts.slice().sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    function cross(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
+    var lower = [], upper = [];
+    pts.forEach(function (p) {
+      while (lower.length > 1 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+      lower.push(p);
+    });
+    pts.slice().reverse().forEach(function (p) {
+      while (upper.length > 1 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+      upper.push(p);
+    });
+    return lower.slice(0, -1).concat(upper.slice(0, -1));
+  }
+
+  function boardScene(w, h, t) {
+    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
+    var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still;
+    var PAGE = root.classList.contains('light') ? 1 : 0, EDGE = PAGE ? 0.02 : 0.75, R = CUKE.r;
+    if (!kitchen) kitchen = freshKitchen();
+    var K = kitchen;
+
+    // Orthographic, from the front right and above, so cut faces turn towards you.
+    var SC = 1.3, CXU = W / 2, CYU = 63, yaw = -0.8, el = 0.45;
+    var cyw = Math.cos(yaw), syw = Math.sin(yaw), ce = Math.cos(el), se = Math.sin(el);
+    function P(p) {
+      var x1 = p[0] * cyw + p[2] * syw, z1 = -p[0] * syw + p[2] * cyw;
+      return [CXU + x1 * SC, CYU - (p[1] * ce - z1 * se) * SC, p[1] * se + z1 * ce];
+    }
+    function facing(n) { return P(n)[2] - P([0, 0, 0])[2] > 0; }
+    function ring(c, u, v, r, n) {
+      var pts = [];
+      for (var i = 0; i < (n || 18); i++) {
+        var th = (i / (n || 18)) * Math.PI * 2;
+        pts.push(P(vadd(c, vadd(vmul(u, r * Math.cos(th)), vmul(v, r * Math.sin(th))))));
+      }
+      return pts;
+    }
+    function pinAt(dx, hot) {
+      pin.hot = hot;
+      pin.x = Math.round((P([dx, 0, 0])[0] - P([0, 0, 0])[0]) * s);
+      pin.y = 0;
+    }
+    // A cut face: pale flesh, the seed bed, seeds, and the skin as a ring.
+    function face(c, u, v) {
+      poly(ring(c, u, v, R), 0.9, 0.12, 0.9);
+      poly(ring(c, u, v, R * 0.55), 0.72);
+      for (var i = 0; i < 6; i++) {
+        var th = (i * Math.PI) / 3 + 0.5, sp = P(vadd(c, vadd(vmul(u, R * 0.36 * Math.cos(th)), vmul(v, R * 0.36 * Math.sin(th)))));
+        dot(sp[0], sp[1], 0.55, 0.25);
+      }
+    }
+
+    // ---- the knife: the pointer holds it; idle, it chops on its own ----
+    var tx = K.kx, ty = K.ky, held = react && local && !K.sweep;
+    if (held) {
+      K.idle = 0;
+      var mu = local.x / s, mv = local.y / s;
+      tx = (mu - CXU) / (SC * cyw);
+      ty = (CYU - mv) / (SC * ce);
+    } else if ((K.idle += dt) > 1.2 || !react) {
+      var target = null;
+      K.logs.forEach(function (L) { if (L.x1 - L.x0 > 7 && (!target || L.x1 + L.to > target.x1 + target.to)) target = L; });
+      K.auto += dt;
+      if (target && !K.sweep) tx = target.x1 + target.to - 4.5;
+      ty = 22 * (0.5 + 0.5 * Math.cos(K.auto * 4.5));
+    }
+    var grip = 1 - Math.pow(1e-6, dt);
+    K.kx += (Math.max(-42, Math.min(40, tx)) - K.kx) * grip;
+    K.ky += (Math.max(0, Math.min(22, ty)) - K.ky) * grip;
+
+    // A cut: the edge was lifted clear of the cucumber, then came down to the board.
+    if (K.ky >= 2 * R + 1) K.armed = true;
+    if (K.armed && K.ky <= R * 0.6 && !K.sweep) {
+      K.armed = false;
+      var cut = null;
+      K.logs.forEach(function (L) {
+        if (K.kx > L.x0 + L.off + 1.2 && K.kx < L.x1 + L.off - 1.2) cut = L;
+      });
+      if (cut) {
+        var c = K.kx - cut.off, right = { x0: c, x1: cut.x1, off: cut.off, to: cut.to + 2.5 };
+        cut.x1 = c;
+        K.logs.push(right);
+      }
+    }
+    // Pieces thinner than a finger tip over, falling to the right.
+    K.logs = K.logs.filter(function (L) {
+      if (L.x1 - L.x0 >= 9 || L.x0 === CUKE.start) return true;
+      K.slices.push({ x: L.x1 + L.off, th: L.x1 - L.x0, phi: 0, vphi: 1.5, off: 0 });
+      return false;
+    });
+    K.logs.forEach(function (L) { L.off += (L.to - L.off) * (1 - Math.pow(0.02, dt)); });
+    K.slices.forEach(function (sl) {
+      if (sl.phi < Math.PI / 2 || sl.vphi > 0) {
+        sl.vphi += 30 * Math.sin(sl.phi + 0.2) * dt;
+        sl.phi += sl.vphi * dt;
+        if (sl.phi > Math.PI / 2) {
+          sl.phi = Math.PI / 2;
+          sl.vphi = Math.abs(sl.vphi) > 1 ? -sl.vphi * 0.2 : 0;
+        }
+      }
+    });
+
+    // All sliced: sweep everything off to the right, then a new cucumber rolls on.
+    var whole = K.logs.some(function (L) { return L.x1 - L.x0 > 12; });
+    if (!whole || K.slices.length > 18) K.sweep += dt;
+    if (K.sweep > 1.5) K = kitchen = freshKitchen();
+    var swept = K.sweep > 0.4 ? Math.pow((K.sweep - 0.4) * 3, 2) * 30 : 0;
+
+    // ---- the board ----
+    pinAt(0, false);
+    var BX = 46, BZ = 18, BT = 4;
+    poly([P([BX, 0, BZ]), P([BX, 0, -BZ]), P([BX, -BT, -BZ]), P([BX, -BT, BZ])], 0.42, EDGE);
+    poly([P([-BX, 0, BZ]), P([BX, 0, BZ]), P([BX, -BT, BZ]), P([-BX, -BT, BZ])], 0.3, EDGE);
+    poly([P([-BX, 0, -BZ]), P([BX, 0, -BZ]), P([BX, 0, BZ]), P([-BX, 0, BZ])], 0.84, EDGE);
+    for (var g = 0; g < 7; g++) {
+      var gz = -BZ + 3 + g * 5 + Math.sin(g * 2.3) * 1.5, prev = null;
+      for (var gx = -BX + 3; gx <= BX - 3; gx += 6) {
+        var gp = P([gx, 0, gz + Math.sin(gx * 0.05 + g) * 1.2]);
+        if (prev) line(prev[0], prev[1], gp[0], gp[1], 0.3, 0.56);
+        prev = gp;
+      }
+    }
+
+    // ---- slices, oldest first so each falls onto the last ----
+    K.slices.forEach(function (sl) {
+      var x = sl.x + swept, c = Math.cos(sl.phi), sn = Math.sin(sl.phi);
+      var centre = [x - (sl.th / 2) * c + R * sn, (sl.th / 2) * sn + R * c, 0];
+      var n = [-c, sn, 0], u = [sn, c, 0], v = [0, 0, 1];
+      var fa = vadd(centre, vmul(n, sl.th / 2)), fb = vsub(centre, vmul(n, sl.th / 2));
+      pinAt(x, true);
+      poly(hull(ring(fa, u, v, R).concat(ring(fb, u, v, R))), 0.16, EDGE);
+      if (facing(n)) face(fa, u, v);
+      else if (facing(vmul(n, -1))) face(fb, u, v);
+    });
+
+    // ---- the cucumber, left to right; the knife slots in where it stands ----
+    var knifeDrawn = false;
+    function knife() {
+      knifeDrawn = true;
+      pinAt(0, true);
+      var x = K.kx, y = K.ky;
+      function k3(yy, zz) { return P([x, y + yy, zz]); }
+      // A nakiri: a tall square blade that reads even at an angle, a dark wooden handle.
+      kit.shade([k3(2, -20), k3(0, -17), k3(0, 10), k3(13, 10), k3(13, -20)],
+        k3(13, 0), k3(0, 0), [[0, 0.55], [0.55, 0.85], [0.85, 0.6], [0.9, 1], [1, 1]], EDGE);
+      line(k3(13, -20)[0], k3(13, -20)[1], k3(13, 10)[0], k3(13, 10)[1], 0.5, 0.95);
+      kit.shade([k3(8.5, 10), k3(12.5, 10), k3(12, 30), k3(9, 30)], k3(12.5, 20), k3(8.5, 20), [[0, 0.4], [0.35, 0.14], [1, 0.03]], EDGE);
+    }
+    K.logs.slice().sort(function (a, b) { return a.x0 - b.x0; }).forEach(function (L) {
+      var xs = L.x0 + L.off + swept, xe = L.x1 + L.off + swept;
+      if (!knifeDrawn && xs > K.kx) knife();
+      pinAt(L.off + swept, true);
+      var u = [0, 1, 0], v = [0, 0, 1], body = hull(ring([xs, R, 0], u, v, R).concat(ring([xe, R, 0], u, v, R)));
+      var top = P([0, 2 * R, 0]), bottom = P([0, 0, R]);
+      kit.shade(body, [0, top[1]], [0, bottom[1]], [[0, 0.35], [0.25, 0.72], [0.55, 0.3], [1, 0.06]], EDGE);
+      // Skin bumps where they face us, placed along the original cucumber so they stay put.
+      for (var b = Math.ceil(L.x0 / 4); b * 4 < L.x1; b++) {
+        var th = 0.5 + hash(b, 3) * 1.9, bx = b * 4 + hash(b, 5) * 2;
+        if (bx < L.x0 + 0.8 || bx > L.x1 - 0.8) continue;
+        var bp = P([bx + L.off + swept, R + R * Math.sin(th), R * Math.cos(th)]);
+        dot(bp[0], bp[1], 0.45, 0.78);
+      }
+      if (L.x1 === CUKE.end) poly(ring([xe, R, 0], u, v, R * 0.92), 0.24, EDGE);
+      else face([xe, R, 0], u, v);
+    });
+    if (!knifeDrawn) knife();
     pin.hot = false;
     pin.x = pin.y = 0;
     return kit.read();
@@ -915,9 +1225,9 @@
       }
     }
     document.body.classList.toggle('lab-foot', foot);
-    var picture = view === 'almond' || view === 'coffee';
+    var picture = !!SCENE_OF[view];
     banner.classList.toggle('picture', picture);
-    banner.classList.toggle('cup', view === 'coffee');
+    banner.classList.toggle('tall', view === 'coffee' || view === 'board');
     var w = Math.ceil(banner.clientWidth / state.px);
     var h = Math.ceil(banner.clientHeight / state.px);
     var react = state.parallax && !still;
@@ -925,7 +1235,7 @@
     var c = colours();
     if (picture) {
       // Pictures: bright stays light in both themes; the page shows through.
-      var pic = (view === 'almond' ? almondScene : coffeeScene)(w, h, clock, ox, oy);
+      var pic = SCENE_OF[view](w, h, clock, ox, oy);
       paint(banner, dither(pic.lum, w, h, pic.mask), w, h, c.light, c.dark, dither(pic.alpha, w, h));
       return;
     }
@@ -1126,6 +1436,8 @@
     ['section', 'By section'],
     ['almond', 'Almond Blossom (Van Gogh)'],
     ['coffee', 'Coffee'],
+    ['pen', 'Fountain pen'],
+    ['board', 'Cutting board'],
     ['sky', 'Sea and sky'],
     ['pond', 'Pond'],
     ['globe', 'Globe']
