@@ -352,16 +352,16 @@
   // Drawn in greys with canvas paths in u (100 u = banner height), mirrored
   // into the water, then read back and dithered like everything else.
 
-  var HAMBURG = { '': 'speicherstadt', work: 'harbour', text: 'elbe', food: 'fischmarkt' };
-  var VIEWS = ['speicherstadt', 'harbour', 'elbe', 'fischmarkt'];
+  var HAMBURG = { '': 'speicherstadt', work: 'harbour', text: 'alster', food: 'fischmarkt' };
+  var VIEWS = ['speicherstadt', 'harbour', 'alster', 'fischmarkt'];
 
   function hamburgView() {
     if (state.scene !== 'hamburg') return state.scene;
-    return HAMBURG[location.pathname.split('/')[1] || ''] || 'elbe';
+    return HAMBURG[location.pathname.split('/')[1] || ''] || 'speicherstadt';
   }
 
   var stage = null, local = null, ripples = [], lastRipple = 0, lastLocal = null;
-  var gulls = [], cranes = [], flakes = [], litWindows = {}, lastFrame = 0;
+  var gulls = [], swans = [], cranes = [], flakes = [], litWindows = {}, lastFrame = 0;
 
   function rgb(v) {
     var c = Math.round(Math.max(0, Math.min(1, v)) * 255);
@@ -379,7 +379,7 @@
     var light = 0.25 + 0.75 * cel.day, night = cel.day < 0.5;
     // Obra Dinn's trick: dark fields, bright edges. Every shape gets a rim.
     var edge = night ? 0.55 : 0.95;
-    var s = h / 100, W = w / s, WL = view === 'elbe' ? 60 : 72, wl = Math.round(WL * s);
+    var s = h / 100, W = w / s, WL = view === 'alster' ? 62 : 72, wl = Math.round(WL * s);
     var now = performance.now(), dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0;
     lastFrame = now;
     var react = state.parallax && !still;
@@ -450,10 +450,15 @@
       ctx.stroke();
     }
 
+    // Anything under a pixel becomes one crisp pixel; antialiased specks dither away.
     function dot(x, y, radius, v) {
       ctx.fillStyle = tone(v);
+      if (radius * s < 0.9) {
+        ctx.fillRect(Math.round(X(x)), Math.round(Y(y)), 1, 1);
+        return;
+      }
       ctx.beginPath();
-      ctx.arc(X(x), Y(y), Math.max(0.5, radius * s), 0, Math.PI * 2);
+      ctx.arc(X(x), Y(y), radius * s, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -489,12 +494,13 @@
 
     function blink(rate, seed) { return Math.sin(t * rate + seed) > 0; }
 
-    // Arched window; at night the pointer switches lights on for a while.
-    function windowAt(x, y, ww, wh, id, warm) {
+    // Arched (or square) window; at night the pointer switches lights on for a while.
+    function windowAt(x, y, ww, wh, id, warm, square) {
       var p = night ? pointerU() : null;
       if (p && Math.abs(p.x - x - ww / 2) < 6 && Math.abs(p.y - y - wh / 2) < 5) litWindows[id] = now + 8000;
       var lit = (night && hash(id, 77) > (warm ? 0.3 : 0.8)) || litWindows[id] > now;
       var v = lit ? 0.92 : night ? 0.03 : light * 0.1;
+      if (square) return rect(x, y, ww, wh, v);
       rect(x, y + ww / 2, ww, wh - ww / 2, v);
       dot(x + ww / 2, y + ww / 2, ww / 2, v);
     }
@@ -727,48 +733,122 @@
       layer(0.35, function () { for (var i = 0; i < count; i++) craneLoad(at(i), WL - 1, i); });
     }
 
-    function elbe() {
-      layer(0.1, function () {
-        rect(-60, WL - 3, W + 120, 3, light * 0.14, edge * 0.5);
-        houses(300, 2, 7);
-        // St. Michaelis: nave, tower, and the stacked copper top.
-        var m = W * 0.3;
-        rect(m - 18, WL - 19, 36, 16, light * 0.26, edge * 0.8);
-        poly([[m - 18, WL - 19], [m + 18, WL - 19], [m, WL - 27]], light * 0.34, edge * 0.8);
-        rect(m - 3.8, WL - 48, 7.6, 45, light * 0.32, edge);
-        rect(m - 3, WL - 55, 6, 7, light * 0.5, edge);
-        rect(m - 2.1, WL - 60, 4.2, 5, light * 0.55, edge);
-        dot(m, WL - 61.5, 2, light * 0.6);
-        spire(m, WL - 63, 0.8, 9, light * 0.6);
-        // Elbphilharmonie: brick Kaispeicher, glass wave on top.
-        var e = W * 0.62, half = 32, base = WL - 21;
-        rect(e - half, base, half * 2, 18, light * 0.3, edge);
-        for (var row = 0; row < 4; row++) {
-          for (var col = 0; col < 20; col++) {
-            rect(e - half + 2 + col * 3.1, base + 2 + row * 3.8, 1.1, 1.8, night && hash(col, row) > 0.7 ? 0.8 : light * 0.12);
-          }
+    function frontage(x, base, bw, bh, seed) {
+      var top = base - bh;
+      poly([[x, top], [x + bw, top], [x + bw - 2, top - 5], [x + 2, top - 5]], light * 0.4, edge);
+      for (var dx = x + 3; dx < x + bw - 4; dx += 5) rect(dx, top - 3.6, 1.6, 2, light * 0.55);
+      rect(x, top, bw, bh, light * 0.62, edge);
+      line(x, top + 0.6, x + bw, top + 0.6, 0.5, light * 0.85);
+      for (var wy = top + 3, row = 0; wy < base - 7; wy += 4, row++) {
+        for (var wx = x + 1.6, col = 0; wx < x + bw - 2; wx += 3.2, col++) {
+          windowAt(wx, wy, 1.3, 2.2, seed * 997 + row * 40 + col, false, true);
         }
-        var wave = [[0, 10], [9, 17], [16, 13], [25, 23], [35, 16], [43, 20], [53, 13], [64, 9]];
-        var pts = [[e - half, base]];
-        wave.forEach(function (q) { pts.push([e - half + q[0], base - q[1]]); });
-        pts.push([e + half, base]);
-        poly(pts, light * 0.72, edge);
-        ctx.save();
-        path(pts);
-        ctx.clip();
-        for (var gy = 2.5; gy < 24; gy += 2.6) line(e - half, base - gy, e + half, base - gy, 0.25, light * 0.4);
-        if (night) for (var n = 0; n < 45; n++) dot(e - half + 1 + hash(n, 1) * 62, base - 1 - hash(n, 2) * 20, 0.45, 1);
-        ctx.restore();
+      }
+      rect(x, base - 5, bw, 5, light * 0.3);
+      for (var sx = x + 1.5; sx < x + bw - 3; sx += 4.5) rect(sx, base - 4, 3, 3.2, night ? 0.85 : light * 0.12);
+    }
+
+    function dampfer(x, base) {
+      poly([[x, base - 3], [x + 30, base - 3], [x + 33, base - 4], [x + 31, base], [x + 1, base]], light * 0.85, edge);
+      rect(x + 1.5, base - 1.4, 29, 0.6, light * 0.25);
+      rect(x + 4, base - 7, 23, 4, light * 0.9, edge);
+      for (var k = 0; k < 7; k++) rect(x + 5 + k * 3.1, base - 6.3, 2, 2, night ? 0.9 : light * 0.2);
+      rect(x + 3, base - 7.8, 25, 0.8, light * 0.4);
+      line(x + 16, base - 7.8, x + 16, base - 12, 0.3, light * 0.5);
+      rect(x + 16, base - 12, 2, 1.2, light * 0.7);
+    }
+
+    function sailboat(x, base) {
+      line(x - 2.5, base, x + 2.5, base, 0.5, light * 0.5);
+      poly([[x - 0.3, base - 0.5], [x - 0.3, base - 7], [x + 2.6, base - 0.8]], light * 0.95, edge * 0.6);
+    }
+
+    function swan(x, base, dir) {
+      var v = night ? 0.8 : 0.97;
+      ctx.fillStyle = tone(v);
+      ctx.beginPath();
+      ctx.ellipse(X(x), Y(base - 1.1), 2.6 * s, 1.15 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      line(x + dir * 1.8, base - 1.6, x + dir * 2.1, base - 5, 0.4, v);
+      dot(x + dir * 2.7, base - 5.1, 0.55, v);
+    }
+
+    // The fountain plays April to October; in Advent the Alstertanne floats there instead.
+    function fountain(c, base) {
+      rect(c - 0.8, base - 28, 1.6, 28, light * 0.85);
+      for (var k = 0; k < 260; k++) {
+        var ph = (t * 0.55 + hash(k, 2)) % 1, rise = 4 * ph * (1 - ph);
+        dot(c + (hash(k, 3) - 0.5) * 12 * ph, base - 34 * rise * (0.7 + 0.3 * hash(k, 1)), 0.35, night ? 0.75 : 1);
+      }
+    }
+
+    function alstertanne(c, base) {
+      rect(c - 9, base - 2, 18, 2, light * 0.3, edge);
+      rect(c - 1, base - 5, 2, 3, light * 0.1);
+      for (var tier = 0; tier < 3; tier++) {
+        var tb = base - 5 - tier * 10, half = 13 - tier * 3.5;
+        poly([[c - half, tb], [c + half, tb], [c, tb - 16]], light * 0.1, edge);
+      }
+      for (var b = 0; b < 60; b++) {
+        var by2 = hash(b, 1), bxf = (hash(b, 2) - 0.5) * (1 - by2) * 22;
+        if (Math.sin(t * 2 + b) > -0.6) dot(c + bxf, base - 6 - by2 * 32, 0.9, 1);
+      }
+      dot(c, base - 41, 1.5, 1);
+    }
+
+    function alster() {
+      layer(0.1, function () {
+        rect(W * 0.15 - 2, WL - 40, 4, 18, light * 0.16, edge * 0.5);
+        spire(W * 0.15, WL - 40, 2.2, 30, light * 0.18);
+        rect(W * 0.33 - 2.5, WL - 42, 5, 20, light * 0.2, edge * 0.6);
+        spire(W * 0.33, WL - 42, 2.8, 24, light * 0.3);
+        rect(W * 0.72 - 2.2, WL - 38, 4.4, 16, light * 0.2, edge * 0.6);
+        spire(W * 0.72, WL - 38, 2.5, 18, light * 0.3);
+        var rh = W * 0.52;
+        rect(rh - 22, WL - 32, 44, 10, light * 0.32, edge * 0.7);
+        rect(rh - 3.5, WL - 50, 7, 28, light * 0.4, edge);
+        rect(rh - 2.6, WL - 56, 5.2, 6, light * 0.5, edge);
+        spire(rh, WL - 56, 3, 11, light * 0.5);
+        windowAt(rh - 1, WL - 46, 2, 4, 70000, true);
       });
-      floating(0.4, WL + 8, function () {
-        var x = ((t * 2.5) % (W + 260)) - 200;
-        ship(x, x + 150, WL + 8, 3);
+      layer(0.4, function () {
+        for (var x = -30, i = 0; x < W + 30; i++) {
+          var bw = 20 + hash(i, 11) * 12;
+          frontage(x, WL - 2, bw, 20 + hash(i, 12) * 5, 400 + i);
+          x += bw;
+        }
+        rect(-60, WL - 2, W + 120, 2, light * 0.18, edge);
       });
-      floating(0.7, WL + 16, function () { barkasse(W + 40 - ((t * 7) % (W + 80)), WL + 16); });
-      floating(0.85, WL + 22, function () {
-        var bx2 = W * 0.82, bob = Math.sin(t * 1.5) * 0.4, base = WL + 22 + bob;
-        poly([[bx2 - 1.6, base], [bx2 + 1.6, base], [bx2, base - 5]], light * 0.5, edge);
-        if (blink(2.5, 1)) dot(bx2, base - 5.5, 0.5, 1);
+      layer(0.55, function () {
+        var pv = W * 0.4;
+        rect(pv - 15, WL - 8.5, 30, 1.2, light * 0.75, edge);
+        rect(pv - 14, WL - 7.3, 28, 5.3, light * 0.55, edge);
+        for (var k = 0; k < 9; k++) rect(pv - 13 + k * 3, WL - 6.6, 2.2, 3.6, night ? 0.9 : light * 0.2);
+      });
+      floating(0.3, WL + 3, function () {
+        sailboat(((t * 1.5) % (W + 40)) - 20, WL + 3);
+        sailboat(W + 20 - ((t * 1.1 + W * 0.4) % (W + 40)), WL + 4);
+      });
+      var month = new Date().getMonth(), day = new Date().getDate();
+      if (month === 11 || (month === 10 && day >= 25)) floating(0.6, WL + 9, function () { alstertanne(W * 0.64, WL + 9); });
+      else if (month >= 3 && month <= 9) floating(0.6, WL + 9, function () { fountain(W * 0.64, WL + 9); });
+      floating(0.7, WL + 16, function () { dampfer(((t * 4) % (W + 90)) - 45, WL + 16); });
+
+      // The swans come over when the pointer is on the water, as if being fed.
+      while (swans.length < 5) swans.push({ x: W * (0.15 + Math.random() * 0.7), y: WL + 10 + Math.random() * 18, dir: 1 });
+      var p = pointerU(), wet = p && p.y > WL + 4;
+      swans.forEach(function (sw, i) {
+        var tx = wet ? p.x + (i - 2) * 6 : sw.x + Math.sin(t * 0.2 + i * 2) * 3;
+        var ty = wet ? Math.max(WL + 8, Math.min(WL + 30, p.y + (i % 2) * 3)) : sw.y;
+        var dx = tx - sw.x, dy = ty - sw.y, dd = Math.hypot(dx, dy);
+        if (dd > 1.5) {
+          var speed = Math.min(wet ? 6 : 1.2, dd);
+          sw.x += (dx / dd) * speed * dt;
+          sw.y += (dy / dd) * speed * dt * 0.6;
+          if (Math.abs(dx) > 0.5) sw.dir = dx > 0 ? 1 : -1;
+        }
+        var bob = Math.sin(t * 1.4 + i) * 0.2;
+        floating(0.8, sw.y + bob, function () { swan(sw.x, sw.y + bob, sw.dir); });
       });
     }
 
@@ -782,7 +862,7 @@
       floating(0.8, WL + 7, function () { cutter(W * 0.18, WL + 7 + Math.sin(t * 1.2) * 0.4); });
     }
 
-    ({ speicherstadt: speicherstadt, harbour: harbour, elbe: elbe, fischmarkt: fischmarkt })[view]();
+    ({ speicherstadt: speicherstadt, harbour: harbour, alster: alster, fischmarkt: fischmarkt })[view]();
 
     // ---- water: the scene above, mirrored and wobbling; the pointer drops rings ----
 
@@ -804,7 +884,7 @@
           off += Math.sin(dd * 0.35 - age * 7) * Math.exp(-age * 1.2 - dd * 0.025) * 6;
         }
         var sy = Math.max(0, wl - 1 - dy), sx = Math.max(0, Math.min(w - 1, Math.round(wx + off)));
-        var wv = (fd[(sy * w + sx) * 4] / 255) * (0.5 - 0.2 * depth) * (0.85 + 0.15 * Math.sin(dy * 1.3 + t * 3)) + 0.02;
+        var wv = (fd[(sy * w + sx) * 4] / 255) * (0.38 - 0.18 * depth) * (0.85 + 0.15 * Math.sin(dy * 1.3 + t * 3)) + 0.02;
         var spread = w * 0.015 + depth * w * 0.05, glint = Math.exp(-Math.pow((wx - bx) / spread, 2));
         if (glint > 0.05 && hash(wx + Math.floor(t * 5), wy) > 0.75) wv += glint * (cel.sun ? 0.7 : 0.5) * (1 - depth * 0.6);
         var wi = (wy * w + wx) * 4, wc = Math.round(Math.min(1, wv) * 255);
@@ -1089,7 +1169,7 @@
     ['hamburg', 'Hamburg (by section)'],
     ['speicherstadt', 'Speicherstadt'],
     ['harbour', 'Harbour'],
-    ['elbe', 'Elbe'],
+    ['alster', 'Alster'],
     ['fischmarkt', 'Fischmarkt'],
     ['sky', 'Sea and sky'],
     ['pond', 'Pond'],
