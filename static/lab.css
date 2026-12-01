@@ -1,21 +1,5 @@
 :root { --px: 2px; }
 
-:root[data-palette="mac"] { --bg: #333319; --ink: #e5ffff; }
-:root.light[data-palette="mac"] { --bg: #e5ffff; --ink: #333319; }
-:root[data-palette="ibm8503"] { --bg: #2e3037; --ink: #ebe5ce; }
-:root.light[data-palette="ibm8503"] { --bg: #ebe5ce; --ink: #2e3037; }
-:root[data-palette="c1084"] { --bg: #40318e; --ink: #88d7de; }
-:root.light[data-palette="c1084"] { --bg: #88d7de; --ink: #40318e; }
-:root[data-palette="ibm5151"] { --bg: #25342f; --ink: #01eb5f; }
-:root.light[data-palette="ibm5151"] { --bg: #01eb5f; --ink: #25342f; }
-:root[data-palette="zenith"] { --bg: #3f291e; --ink: #fdca55; }
-:root.light[data-palette="zenith"] { --bg: #fdca55; --ink: #3f291e; }
-
-:root[data-palette]:not([data-palette="current"]) {
-  --well: color-mix(in srgb, var(--ink) 8%, transparent);
-  --cap-press-fill: color-mix(in srgb, var(--ink) 13%, transparent);
-}
-
 .lab-bits { --accent: var(--ink); }
 
 .lab-bits ::selection {
@@ -87,6 +71,16 @@
 #lab-sky.home { height: 20rem; }
 
 .lab-sky #theme { background-color: var(--bg); }
+
+#lab-trail {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
 
 .lab-title .name.lab-dithered {
   color: transparent;
