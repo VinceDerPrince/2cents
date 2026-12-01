@@ -74,6 +74,13 @@
 
 #lab-sky.link { cursor: pointer; }
 
+.lab-unsigned .site { opacity: 0; }
+
+.lab-signed .site {
+  animation: lab-dissolve 900ms linear both;
+  mask-size: calc(var(--px) * 4) calc(var(--px) * 4);
+}
+
 #lab-sky.home { height: 20rem; }
 
 .lab-foot {
