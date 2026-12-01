@@ -114,7 +114,7 @@
           i = y * w + x;
           var mx = x, my = y, useBlue = blue;
           if (mask) {
-            var pinned = mask.pins[(mask.data[i * 4 + 1] >> 4) | ((mask.data[i * 4 + 2] >> 4) << 4)] || mask.pins[0];
+            var pinned = mask.pins[(mask.data[i * 4 + 1] >> 4) | ((mask.data[i * 4 + 2] >> 4) << 4) | ((mask.data[i * 4] >> 4) << 8)] || mask.pins[0];
             mx = x - pinned.x;
             my = y - pinned.y;
             if (algo === 'obra' && pinned.hot) useBlue = false;
@@ -384,7 +384,7 @@
   // into the water, then read back and dithered like everything else.
 
   var HAMBURG = { '': 'speicherstadt', work: 'harbour', text: 'alster', food: 'fischmarkt' };
-  var VIEWS = ['speicherstadt', 'harbour', 'alster', 'fischmarkt'];
+  var VIEWS = ['speicherstadt', 'harbour', 'alster', 'fischmarkt', 'mandel'];
 
   // Today's season unless the panel overrides it. Advent gets its own check,
   // because the Alstertanne arrives in late November, before winter proper.
@@ -419,6 +419,91 @@
     return 'rgb(' + c + ',' + c + ',' + c + ')';
   }
 
+  // ---- Almond Blossom (Van Gogh, 1890), grown in 3D ----
+  // Units are u like the Hamburg views; z runs away from the viewer.
+
+  function vadd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+  function vmul(a, k) { return [a[0] * k, a[1] * k, a[2] * k]; }
+  function vdot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function vcross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+  function vnorm(a) { var l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
+
+  var almond = null, almondSky = null, petals = [], wind = 0, lastWind = null;
+
+  // Gnarled branches from the edges, side shoots, twigs, blossoms on spurs and tips.
+  function growAlmond(W) {
+    var segs = [], blooms = [], seed = 7;
+    function rnd() {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    }
+    function turn(d, a) {
+      var c = Math.cos(a), s = Math.sin(a);
+      return [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]];
+    }
+    function bloom(at, reach, trunk) {
+      blooms.push({
+        c: vadd(at, [(rnd() - 0.5) * 5, (rnd() - 0.5) * 5, (rnd() - 0.5) * 6]),
+        n: vnorm([(rnd() - 0.5) * 2, (rnd() - 0.5) * 2, -0.5 - rnd()]),
+        r: 5 + rnd() * 3,
+        bud: rnd() < 0.18,
+        spin: rnd() * 6.28,
+        reach: reach,
+        trunk: trunk
+      });
+    }
+    function grow(p, dir, len, thick, level, reach, trunk) {
+      var steps = [7, 5, 3][level];
+      for (var k = 0; k < steps; k++) {
+        dir = vnorm(vadd(dir, [(rnd() - 0.5) * 0.55, (rnd() - 0.5) * 0.55, (rnd() - 0.5) * 0.3]));
+        var q = vadd(p, vmul(dir, len * (0.8 + rnd() * 0.4))), next = thick * 0.88;
+        segs.push({ a: p, b: q, w: (thick + next) / 2, reach: reach, reach2: reach + len, trunk: trunk });
+        reach += len;
+        if (level < 2 && rnd() < 0.55) {
+          var side = rnd() < 0.5 ? -1 : 1;
+          var child = vnorm(vadd(turn(dir, side * (0.5 + rnd() * 0.5)), [0, 0, (rnd() - 0.5) * 0.8]));
+          grow(q, child, len * 0.7, next * 0.6, level + 1, reach, trunk);
+        }
+        if (level >= 1) for (var b = Math.floor(rnd() * 3); b > 0; b--) bloom(q, reach, trunk);
+        p = q;
+        thick = next;
+      }
+      for (var tip = 2 + Math.floor(rnd() * 3); tip > 0; tip--) bloom(p, reach, trunk);
+    }
+    grow([-12, 112, 10], vnorm([0.75, -0.65, 0.05]), 16, 5, 0, 0, 0);
+    grow([W + 12, 70, -15], vnorm([-0.85, -0.45, 0.1]), 15, 4.5, 0, 0, 1);
+    grow([W * 0.45, -14, 30], vnorm([0.35, 1, 0]), 13, 3.8, 0, 0, 9);
+    var rising = Math.max(1, Math.round(W / 220));
+    for (var i = 0; i < rising; i++) {
+      var x0 = (W * (i + 0.5)) / rising + (rnd() - 0.5) * 40;
+      grow([x0, 116, 15 + rnd() * 40], vnorm([(i % 2 ? 0.45 : -0.45), -1, 0]), 14, 4.2, 0, 0, 2 + i);
+    }
+    return { W: W, segs: segs, blooms: blooms.slice(0, 420) };
+  }
+
+  // The sky is his brushwork: thousands of short dabs along a noise flow field.
+  // Static, so it is painted once per size and copied in every frame.
+  function paintAlmondSky(w, h, s) {
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var g = c.getContext('2d');
+    g.fillStyle = rgb(0.62);
+    g.fillRect(0, 0, w, h);
+    g.lineCap = 'round';
+    g.lineWidth = Math.max(1, 1.3 * s);
+    for (var i = 0, n = (w * h) / 22; i < n; i++) {
+      var x = hash(i, 1) * w, y = hash(i, 2) * h;
+      var a = (fbm(x / 60, y / 60) - 0.5) * 2.4 + 0.25, len = (3 + hash(i, 3) * 4) * s;
+      g.strokeStyle = rgb(hash(i, 4) < 0.5 ? 0.5 : 0.74);
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+      g.stroke();
+    }
+    return c;
+  }
+
   function hamburgScene(view, w, h, t, ox, oy) {
     if (!stage) stage = document.createElement('canvas');
     if (stage.width !== w || stage.height !== h) {
@@ -433,7 +518,7 @@
     }
     var mctx = maskStage.getContext('2d', { willReadFrequently: true });
     mctx.setTransform(1, 0, 0, 1, 0, 0);
-    mctx.fillStyle = 'rgb(0,8,8)';
+    mctx.fillStyle = 'rgb(8,8,8)';
     mctx.fillRect(0, 0, w, h);
 
     // Every shape also lands on the mask, coloured with an id into `pins`: the
@@ -444,12 +529,12 @@
     function pinColour() {
       var key = Math.round(pin.x) + ',' + Math.round(pin.y) + ',' + pin.hot;
       var id = pinIds[key];
-      if (id === undefined && pins.length < 256) {
+      if (id === undefined && pins.length < 4096) {
         id = pinIds[key] = pins.length;
         pins.push({ x: Math.round(pin.x), y: Math.round(pin.y), hot: pin.hot });
       }
       id = id || 0;
-      return 'rgb(0,' + ((id & 15) * 16 + 8) + ',' + ((id >> 4) * 16 + 8) + ')';
+      return 'rgb(' + ((id >> 8) * 16 + 8) + ',' + ((id & 15) * 16 + 8) + ',' + (((id >> 4) & 15) * 16 + 8) + ')';
     }
     var pen = new Proxy(ctx, {
       get: function (target, key) {
@@ -470,16 +555,16 @@
     var light = 0.25 + 0.75 * cel.day, night = cel.day < 0.5;
     // Obra Dinn's trick: dark fields, bright edges. Every shape gets a rim.
     var edge = night ? 0.55 : 0.95;
-    var s = h / 100, W = w / s, WL = view === 'alster' ? 62 : 72, wl = Math.round(WL * s);
+    var s = h / 100, W = w / s, WL = view === 'alster' ? 62 : view === 'mandel' ? 100 : 72, wl = Math.round(WL * s);
     var now = performance.now(), dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0;
     lastFrame = now;
     var react = state.parallax && !still;
     var dim = 1, shift = 0, afloat = [];
     var r = h * 0.06, bx = w * cel.x - ox * w * 0.02, by = wl - r - cel.elev * (wl - r * 2.5);
 
-    // Sky, per pixel, down to the waterline.
+    // Sky, per pixel, down to the waterline. The almond tree paints its own.
     var img = ctx.createImageData(w, h), px = img.data;
-    for (var y = 0; y < h; y++) {
+    for (var y = 0; y < h && view !== 'mandel'; y++) {
       for (var x = 0; x < w; x++) {
         var v = 0;
         if (y < wl) {
@@ -496,7 +581,7 @@
         px[i + 3] = 255;
       }
     }
-    ctx.putImageData(img, 0, 0);
+    if (view !== 'mandel') ctx.putImageData(img, 0, 0);
 
     // ---- drawing kit, in u ----
 
@@ -976,7 +1061,130 @@
       floating(0.8, WL + 7, function () { cutter(W * 0.18, WL + 7 + Math.sin(t * 1.2) * 0.4); });
     }
 
-    ({ speicherstadt: speicherstadt, harbour: harbour, alster: alster, fischmarkt: fischmarkt })[view]();
+    function mandel() {
+      if (!almond || almond.W !== Math.round(W)) almond = growAlmond(Math.round(W));
+      if (!almondSky || almondSky.width !== w || almondSky.height !== h) almondSky = paintAlmondSky(w, h, s);
+      ctx.drawImage(almondSky, 0, 0);
+
+      // The pointer is the wind: moving over the banner gusts, stillness calms.
+      if (react && local) {
+        if (lastWind) wind = Math.min(3, wind + Math.hypot(local.x - lastWind.x, local.y - lastWind.y) * 0.01);
+        lastWind = { x: local.x, y: local.y };
+      } else {
+        lastWind = null;
+      }
+      wind *= Math.pow(0.4, dt);
+
+      var SKY = 0.62, F = 220, CX = W / 2, CY = 50, CZ = 20;
+      var LIGHT = vnorm([-0.5, -0.7, -0.5]);
+      var yawMax = 0.5 * Math.min(1, 320 / W);
+      var yaw = (react ? ox * yawMax * 2 : 0) + Math.sin(t * 0.07) * 0.04, pitch = react ? oy * 0.3 : 0;
+      var cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+      function project(p) {
+        var x = p[0] - CX, y = p[1] - CY, z = p[2] - CZ;
+        var x1 = x * cyw + z * syw, z1 = -x * syw + z * cyw;
+        var y1 = y * cp - z1 * sp, z2 = y * sp + z1 * cp + CZ, k = F / (F + z2);
+        return [CX + x1 * k, CY + y1 * k, z2, k];
+      }
+      function rest(p) {
+        var k = F / (F + p[2]);
+        return [CX + (p[0] - CX) * k, CY + (p[1] - CY) * k];
+      }
+      function fog(z) { return Math.max(0, Math.min(0.55, (z - 10) / 160)); }
+      function mix(v, f) { return v + (SKY - v) * f; }
+      function pinTo(screen, home, hot) {
+        pin.hot = hot;
+        pin.x = Math.round((screen[0] - home[0]) * s);
+        pin.y = Math.round((screen[1] - home[1]) * s);
+      }
+
+      var gust = 1 + wind * 1.5;
+      function sway(reach, trunk) {
+        var amp = Math.pow(reach / 100, 1.5) * 1.2 * gust, ph = trunk * 1.7;
+        return [Math.sin(t * 0.9 + ph + reach * 0.04) * amp, Math.cos(t * 0.7 + ph + reach * 0.03) * amp * 0.4, 0];
+      }
+
+      // Petals shaken loose: more in a gust. They tumble down in depth.
+      if (petals.length < 40 && Math.random() < dt * (0.4 + wind * 5)) {
+        var src = almond.blooms[Math.floor(Math.random() * almond.blooms.length)];
+        if (!src.bud) {
+          petals.push({
+            p: vadd(src.c, sway(src.reach, src.trunk)),
+            v: [1 + wind * 6, 4 + Math.random() * 3, (Math.random() - 0.5) * 4],
+            spin: Math.random() * 6.28, spinV: 2 + Math.random() * 3, r: src.r * 0.5
+          });
+        }
+      }
+      petals = petals.filter(function (pt) {
+        pt.v[0] += (wind * 4 - pt.v[0] * 0.3) * dt;
+        pt.p = vadd(pt.p, vmul([pt.v[0] + Math.sin(t * 2 + pt.spin) * 2, pt.v[1], pt.v[2]], dt));
+        pt.spin += pt.spinV * dt;
+        return pt.p[1] < 112;
+      });
+
+      var items = [];
+      almond.segs.forEach(function (sg) {
+        var a = project(vadd(sg.a, sway(sg.reach, sg.trunk))), b = project(vadd(sg.b, sway(sg.reach2, sg.trunk)));
+        items.push({ z: (a[2] + b[2]) / 2, seg: sg, a: a, b: b });
+      });
+      almond.blooms.forEach(function (bl) {
+        var c = vadd(bl.c, sway(bl.reach, bl.trunk));
+        items.push({ z: project(c)[2], bloom: bl, c: c });
+      });
+      petals.forEach(function (pt) { items.push({ z: project(pt.p)[2], petal: pt }); });
+      items.sort(function (p, q) { return q.z - p.z; });
+
+      // A petal: an ellipse in its own plane, projected point by point.
+      function petal(c, n, angle, r, f) {
+        var up = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        var u = vnorm(vcross(n, up)), v = vcross(n, u);
+        var d = vadd(vmul(u, Math.cos(angle)), vmul(v, Math.sin(angle)));
+        var e = vadd(vmul(u, -Math.sin(angle)), vmul(v, Math.cos(angle)));
+        var pts = [];
+        for (var j = 0; j < 10; j++) {
+          var th = (j / 10) * Math.PI * 2;
+          pts.push(project(vadd(c, vadd(vmul(d, r * 0.55 + r * 0.45 * Math.cos(th)), vmul(e, r * 0.32 * Math.sin(th))))));
+        }
+        var lit = 0.92 + 0.08 * Math.abs(vdot(n, LIGHT));
+        poly(pts, mix(lit, f), mix(0.12, f));
+      }
+
+      pen.lineCap = 'round';
+      items.forEach(function (it) {
+        var f = fog(it.z);
+        if (it.seg) {
+          var sg = it.seg, k = (it.a[3] + it.b[3]) / 2, a = it.a, b = it.b;
+          var mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          pinTo(mid, rest(vmul(vadd(sg.a, sg.b), 0.5)), false);
+          line(a[0], a[1], b[0], b[1], (sg.w + 1.2) * k, mix(0.02, f));
+          line(a[0], a[1], b[0], b[1], sg.w * k, mix(0.16, f));
+          line(a[0] - 0.4 * k, a[1] - 0.4 * k, b[0] - 0.4 * k, b[1] - 0.4 * k, sg.w * 0.3 * k, mix(0.34, f));
+        } else if (it.bloom) {
+          var bl = it.bloom, pc = project(it.c);
+          pinTo(pc, rest(bl.c), true);
+          if (bl.bud) {
+            dot(pc[0], pc[1], bl.r * 0.5 * pc[3] + 0.4, mix(0.12, f));
+            dot(pc[0], pc[1], bl.r * 0.42 * pc[3], mix(0.95, f));
+            dot(pc[0], pc[1] + bl.r * 0.3 * pc[3], bl.r * 0.2 * pc[3], mix(0.2, f));
+          } else {
+            for (var k2 = 0; k2 < 5; k2++) petal(it.c, bl.n, bl.spin + (k2 * Math.PI * 2) / 5, bl.r, f);
+            dot(pc[0], pc[1], bl.r * 0.22 * pc[3], mix(0.15, f));
+          }
+        } else {
+          var pt = it.petal, pp = project(pt.p);
+          pin.hot = true;
+          pin.x = Math.round(pp[0] * s);
+          pin.y = Math.round(pp[1] * s);
+          petal(pt.p, vnorm([Math.sin(pt.spin), Math.cos(pt.spin) * 0.6, -Math.cos(pt.spin)]), pt.spin, pt.r, f);
+        }
+      });
+      pen.lineCap = 'butt';
+      pin.hot = false;
+      pin.x = pin.y = 0;
+    }
+
+    ({ speicherstadt: speicherstadt, harbour: harbour, alster: alster, fischmarkt: fischmarkt, mandel: mandel })[view]();
 
     // ---- water: the scene above, mirrored and wobbling; the pointer drops rings ----
 
@@ -1006,13 +1214,13 @@
       }
     }
     ctx.putImageData(frame, 0, 0);
-    mctx.fillStyle = 'rgb(0,8,8)';
+    mctx.fillStyle = 'rgb(8,8,8)';
     mctx.fillRect(0, wl, w, h - wl);
     afloat.forEach(function (draw) { draw(); });
 
     // ---- gulls (they scatter from the pointer) and winter snow ----
 
-    var flockSize = view === 'fischmarkt' ? 12 : 4;
+    var flockSize = view === 'fischmarkt' ? 12 : view === 'mandel' ? 0 : 4;
     while (gulls.length < flockSize) gulls.push({ x: Math.random() * W, y: 8 + Math.random() * 30, a: Math.random() * 6.28, sp: 10 + Math.random() * 6 });
     gulls.length = flockSize;
     var p = react && local ? { x: local.x / s, y: local.y / s } : null;
@@ -1046,7 +1254,7 @@
 
     // Weather by season: snow, blossom, nothing, falling leaves.
     var weather = { winter: [70, 8, 2, 1, 1], spring: [22, 3, 4, 1, 0.9], autumn: [28, 5, 6, 2, light * 0.7 + 0.1] }[season()];
-    if (weather) {
+    if (weather && view !== 'mandel') {
       flakes.length = Math.min(flakes.length, weather[0]);
       while (flakes.length < weather[0]) flakes.push({ x: Math.random() * W, y: Math.random() * 100 });
       pen.fillStyle = rgb(weather[4]);
@@ -1298,6 +1506,7 @@
     ['harbour', 'Harbour'],
     ['alster', 'Alster'],
     ['fischmarkt', 'Fischmarkt'],
+    ['mandel', 'Almond Blossom (Van Gogh)'],
     ['sky', 'Sea and sky'],
     ['pond', 'Pond'],
     ['globe', 'Globe']
