@@ -5,6 +5,7 @@
   var defaults = {
     scene: 'hamburg',
     time: 'auto',
+    season: 'auto',
     algo: 'bayer8',
     px: 2,
     bits: false,
@@ -354,6 +355,26 @@
 
   var HAMBURG = { '': 'speicherstadt', work: 'harbour', text: 'alster', food: 'fischmarkt' };
   var VIEWS = ['speicherstadt', 'harbour', 'alster', 'fischmarkt'];
+
+  // Today's season unless the panel overrides it. Advent gets its own check,
+  // because the Alstertanne arrives in late November, before winter proper.
+  function season() {
+    if (state.season !== 'auto') return state.season;
+    var m = new Date().getMonth();
+    return m === 11 || m < 2 ? 'winter' : m < 5 ? 'spring' : m < 8 ? 'summer' : 'autumn';
+  }
+
+  function advent() {
+    if (state.season !== 'auto') return state.season === 'winter';
+    var now = new Date();
+    return now.getMonth() === 11 || (now.getMonth() === 10 && now.getDate() >= 25);
+  }
+
+  function fountainSeason() {
+    if (state.season !== 'auto') return state.season !== 'winter';
+    var m = new Date().getMonth();
+    return m >= 3 && m <= 9;
+  }
 
   function hamburgView() {
     if (state.scene !== 'hamburg') return state.scene;
@@ -829,9 +850,8 @@
         sailboat(((t * 1.5) % (W + 40)) - 20, WL + 3);
         sailboat(W + 20 - ((t * 1.1 + W * 0.4) % (W + 40)), WL + 4);
       });
-      var month = new Date().getMonth(), day = new Date().getDate();
-      if (month === 11 || (month === 10 && day >= 25)) floating(0.6, WL + 9, function () { alstertanne(W * 0.64, WL + 9); });
-      else if (month >= 3 && month <= 9) floating(0.6, WL + 9, function () { fountain(W * 0.64, WL + 9); });
+      if (advent()) floating(0.6, WL + 9, function () { alstertanne(W * 0.64, WL + 9); });
+      else if (fountainSeason()) floating(0.6, WL + 9, function () { fountain(W * 0.64, WL + 9); });
       floating(0.7, WL + 16, function () { dampfer(((t * 4) % (W + 90)) - 45, WL + 16); });
 
       // The swans come over when the pointer is on the water, as if being fed.
@@ -922,18 +942,20 @@
       line(g.x, g.y, g.x + 3, g.y - 1.2 * f, 0.35, gv);
     });
 
-    var month = new Date().getMonth();
-    if (month === 11 || month < 2) {
-      while (flakes.length < 70) flakes.push({ x: Math.random() * W, y: Math.random() * 100 });
+    // Weather by season: snow, blossom, nothing, falling leaves.
+    var weather = { winter: [70, 8, 2, 1, 1], spring: [22, 3, 4, 1, 0.9], autumn: [28, 5, 6, 2, light * 0.7 + 0.1] }[season()];
+    if (weather) {
+      flakes.length = Math.min(flakes.length, weather[0]);
+      while (flakes.length < weather[0]) flakes.push({ x: Math.random() * W, y: Math.random() * 100 });
+      ctx.fillStyle = rgb(weather[4]);
       flakes.forEach(function (fl, i) {
-        fl.y += 8 * dt;
-        fl.x += Math.sin(t + i) * 2 * dt;
+        fl.y += weather[1] * dt;
+        fl.x += Math.sin(t + i) * weather[2] * dt;
         if (fl.y > 100) {
           fl.y = 0;
           fl.x = Math.random() * W;
         }
-        ctx.fillStyle = rgb(1);
-        ctx.fillRect(Math.round(X(fl.x) - ox * w * 0.1), Math.round(Y(fl.y)), 1, 1);
+        ctx.fillRect(Math.round(X(fl.x) - ox * w * 0.1), Math.round(Y(fl.y)), weather[3], 1);
       });
     }
 
@@ -1175,6 +1197,13 @@
     ['pond', 'Pond'],
     ['globe', 'Globe']
   ];
+  var SEASON_OPTIONS = [
+    ['auto', 'Today'],
+    ['spring', 'Spring'],
+    ['summer', 'Summer'],
+    ['autumn', 'Autumn'],
+    ['winter', 'Winter']
+  ];
   var TIME_OPTIONS = [
     ['auto', 'Your clock'],
     ['dawn', 'Dawn'],
@@ -1239,6 +1268,7 @@
     form.append(
       select('scene', 'Scene', SCENES),
       select('time', 'Time', TIME_OPTIONS),
+      select('season', 'Season', SEASON_OPTIONS),
       select('algo', 'Dither', ALGOS),
       select('px', 'Pixel', [[1, '1px'], [2, '2px'], [3, '3px'], [4, '4px']])
     );
