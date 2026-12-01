@@ -3,9 +3,8 @@
 (function () {
   var root = document.documentElement;
   var defaults = {
-    scene: 'sky',
+    scene: 'hamburg',
     time: 'auto',
-    season: 'auto',
     algo: 'bayer8',
     px: 2,
     bits: false,
@@ -349,88 +348,53 @@
     return lum;
   }
 
-  // Feldstraßenbunker (Flakturm IV), Heiligengeistfeld: a 75 m concrete block
-  // with round corner turrets, since 2024 crowned by five stepped, planted
-  // storeys. Drawn in greys with canvas paths, read back, dithered like the rest.
-  // Units below are metres; s converts them to banner pixels.
+  // ---- Hamburg: a scene per section ----
+  // Drawn in greys with canvas paths in u (100 u = banner height), mirrored
+  // into the water, then read back and dithered like everything else.
 
-  var FOLIAGE = { spring: 0.65, summer: 1, autumn: 0.55, winter: 0 };
-  // [startMonth, day, endMonth, day], months 0-based. Approximate Dom dates.
-  var DOM = [[2, 21, 3, 20], [6, 25, 7, 24], [10, 7, 11, 7]];
+  var HAMBURG = { '': 'speicherstadt', work: 'harbour', text: 'elbe', food: 'fischmarkt' };
+  var VIEWS = ['speicherstadt', 'harbour', 'elbe', 'fischmarkt'];
 
-  function season() {
-    if (state.season !== 'auto') return state.season;
-    var m = new Date().getMonth();
-    return m < 2 || m === 11 ? 'winter' : m < 5 ? 'spring' : m < 8 ? 'summer' : 'autumn';
+  function hamburgView() {
+    if (state.scene !== 'hamburg') return state.scene;
+    return HAMBURG[location.pathname.split('/')[1] || ''] || 'elbe';
   }
 
-  function domOn() {
-    var now = new Date(), v = now.getMonth() * 100 + now.getDate();
-    return DOM.some(function (d) { return v >= d[0] * 100 + d[1] && v <= d[2] * 100 + d[3]; });
-  }
-
-  // Ivy, as paths in face coordinates: [along the face, height].
-  var VINES = (function () {
-    var list = [];
-    for (var i = 0; i < 14; i++) {
-      var front = i < 9;
-      var u = front ? 4 + i * 8.4 + hash(i, 1) * 3 : 6 + (i - 9) * 14 + hash(i, 2) * 4;
-      var pts = [], y = 0, top = 16 + hash(i, 3) * 22;
-      while (y < top) {
-        pts.push([u, y]);
-        y += 0.9;
-        u += (hash(i, Math.round(y * 10)) - 0.5) * 1.4;
-      }
-      list.push({ front: front, pts: pts });
-    }
-    return list;
-  })();
-
-  var growth = loadGrowth();
-  var stage = null, particles = [], lastGrow = 0, lastSave = 0, local = null;
-
-  function loadGrowth() {
-    try {
-      var saved = JSON.parse(localStorage.getItem('lab-growth'));
-      if (saved && typeof saved.g === 'number' && Array.isArray(saved.vines)) return saved;
-    } catch (e) {}
-    return { g: 0, vines: [] };
-  }
-
-  function saveGrowth() {
-    try { localStorage.setItem('lab-growth', JSON.stringify(growth)); } catch (e) {}
-  }
+  var stage = null, local = null, ripples = [], lastRipple = 0, lastLocal = null;
+  var gulls = [], cranes = [], flakes = [], litWindows = {}, lastFrame = 0;
 
   function rgb(v) {
     var c = Math.round(Math.max(0, Math.min(1, v)) * 255);
     return 'rgb(' + c + ',' + c + ',' + c + ')';
   }
 
-  function bunkerScene(w, h, t, ox, oy) {
+  function hamburgScene(view, w, h, t, ox, oy) {
     if (!stage) stage = document.createElement('canvas');
     if (stage.width !== w || stage.height !== h) {
       stage.width = w;
       stage.height = h;
     }
     var ctx = stage.getContext('2d', { willReadFrequently: true });
-    var cel = celestial(hour()), when = season(), leaf = FOLIAGE[when];
+    var cel = celestial(hour());
     var light = 0.25 + 0.75 * cel.day, night = cel.day < 0.5;
-    // Obra Dinn's trick: dark fields, bright edges. Every face gets a rim.
-    var edge = night ? 0.6 : 0.95;
-    var sunSide = Math.max(-1, Math.min(1, (cel.x - 0.5) * 2));
-    var G = Math.round(h * 0.9);
-    var now = performance.now(), dt = lastGrow ? Math.min(0.1, (now - lastGrow) / 1000) : 0;
-    lastGrow = now;
+    // Obra Dinn's trick: dark fields, bright edges. Every shape gets a rim.
+    var edge = night ? 0.55 : 0.95;
+    var s = h / 100, W = w / s, WL = view === 'elbe' ? 60 : 72, wl = Math.round(WL * s);
+    var now = performance.now(), dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0;
+    lastFrame = now;
+    var react = state.parallax && !still;
+    var dim = 1, shift = 0, afloat = [];
+    var r = h * 0.06, bx = w * cel.x - ox * w * 0.02, by = wl - r - cel.elev * (wl - r * 2.5);
 
-    // Sky, per pixel.
+    // Sky, per pixel, down to the waterline.
     var img = ctx.createImageData(w, h), px = img.data;
-    var r = h * 0.07, bx = w * cel.x - ox * w * 0.02, by = G - r - cel.elev * (G - r * 2.5);
     for (var y = 0; y < h; y++) {
       for (var x = 0; x < w; x++) {
-        var k = y / G, v = 0;
-        if (y < G) {
+        var v = 0;
+        if (y < wl) {
+          var k = y / wl;
           v = 0.01 + 0.04 * cel.day + 0.07 * k * k * k;
-          v += (0.1 + 0.35 * cel.twilight) * Math.exp(-(G - y) / (h * 0.04));
+          v += (0.1 + 0.35 * cel.twilight) * Math.exp(-(wl - y) / (h * 0.04));
           var d = Math.hypot(x - bx, y - by);
           if (d < r) v = cel.sun ? 1 : 0.85;
           else v += 0.45 * Math.exp(-(d - r) / (r * (cel.sun ? 1.4 : 0.8)));
@@ -443,257 +407,462 @@
     }
     ctx.putImageData(img, 0, 0);
 
-    function fill(v) { ctx.fillStyle = ctx.strokeStyle = rgb(v); }
+    // ---- drawing kit, in u ----
+
+    function X(u) { return u * s + shift; }
+    function Y(u) { return u * s; }
+    function tone(v) { return rgb(v * dim); }
+
+    function rect(x, y, rw, rh, v, rim) {
+      ctx.fillStyle = tone(v);
+      ctx.fillRect(X(x), Y(y), rw * s, rh * s);
+      if (rim && rw * s > 2 && rh * s > 2) {
+        ctx.strokeStyle = tone(rim);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(X(x) + 0.5, Y(y) + 0.5, rw * s - 1, rh * s - 1);
+      }
+    }
+
+    function path(pts) {
+      ctx.beginPath();
+      ctx.moveTo(X(pts[0][0]), Y(pts[0][1]));
+      for (var i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Y(pts[i][1]));
+      ctx.closePath();
+    }
 
     function poly(pts, v, rim) {
-      fill(v);
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-      ctx.closePath();
+      path(pts);
+      ctx.fillStyle = tone(v);
       ctx.fill();
       if (rim) {
-        ctx.strokeStyle = rgb(rim);
+        ctx.strokeStyle = tone(rim);
         ctx.lineWidth = 1;
         ctx.stroke();
       }
     }
 
-    function line(a, b, width, v) {
-      fill(v);
-      ctx.lineWidth = width;
+    function line(x1, y1, x2, y2, width, v) {
+      ctx.strokeStyle = tone(v);
+      ctx.lineWidth = Math.max(0.8, width * s);
       ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
+      ctx.moveTo(X(x1), Y(y1));
+      ctx.lineTo(X(x2), Y(y2));
       ctx.stroke();
     }
 
     function dot(x, y, radius, v) {
-      fill(v);
+      ctx.fillStyle = tone(v);
       ctx.beginPath();
-      ctx.arc(x, y, Math.max(0.5, radius), 0, Math.PI * 2);
+      ctx.arc(X(x), Y(y), Math.max(0.5, radius * s), 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // City silhouette, far back.
-    var cityV = 0.05 + 0.1 * cel.day, shift = -ox * w * 0.03;
-    for (var b = 0, bxp = -30; bxp < w + 30; b++) {
-      var bw = h * (0.06 + 0.08 * hash(b, 3)), bh = h * (0.04 + 0.1 * hash(b, 5)), X = bxp + shift;
-      fill(cityV);
-      ctx.fillRect(X, G - bh, bw + 1, bh);
-      if (hash(b, 7) > 0.6) poly([[X, G - bh], [X + bw / 2, G - bh - h * 0.04], [X + bw, G - bh]], cityV);
-      if (night) {
-        for (var wi = 0; wi < 4; wi++) {
-          if (hash(b, 20 + wi) > 0.55) dot(X + bw * (0.2 + 0.2 * wi), G - bh * (0.3 + 0.4 * hash(b, 30 + wi)), 0.6, 0.9);
+    function spire(x, base, half, height, v) {
+      poly([[x - half, base], [x + half, base], [x, base - height]], v, edge);
+    }
+
+    function layer(depth, draw) {
+      shift = -ox * w * 0.08 * depth;
+      draw();
+      shift = 0;
+    }
+
+    // Boats and buoys sit below the waterline, so they carry their own reflection.
+    function floating(depth, base, draw) {
+      afloat.push(function () {
+        layer(depth, function () {
+          ctx.save();
+          ctx.translate(0, 2 * Y(base));
+          ctx.scale(1, -1);
+          dim = 0.4;
+          draw();
+          dim = 1;
+          ctx.restore();
+          draw();
+        });
+      });
+    }
+
+    function pointerU() {
+      return react && local ? { x: (local.x - shift) / s, y: local.y / s } : null;
+    }
+
+    function blink(rate, seed) { return Math.sin(t * rate + seed) > 0; }
+
+    // Arched window; at night the pointer switches lights on for a while.
+    function windowAt(x, y, ww, wh, id, warm) {
+      var p = night ? pointerU() : null;
+      if (p && Math.abs(p.x - x - ww / 2) < 6 && Math.abs(p.y - y - wh / 2) < 5) litWindows[id] = now + 8000;
+      var lit = (night && hash(id, 77) > (warm ? 0.3 : 0.8)) || litWindows[id] > now;
+      var v = lit ? 0.92 : night ? 0.03 : light * 0.1;
+      rect(x, y + ww / 2, ww, wh - ww / 2, v);
+      dot(x + ww / 2, y + ww / 2, ww / 2, v);
+    }
+
+    // ---- pieces ----
+
+    function warehouse(x, base, bw, bh, seed) {
+      var top = base - bh, brick = light * 0.3;
+      poly([[x - 1, top], [x + bw + 1, top], [x + bw - 5, top - 6], [x + 5, top - 6]], light * 0.5, edge);
+      rect(x, top, bw, bh, brick, edge);
+      var bays = Math.max(3, Math.round(bw / 7)), bay = bw / bays, mid = Math.floor(bays / 2);
+      for (var cy = top + 6; cy < base - 2; cy += 5.5) line(x, cy, x + bw, cy, 0.25, light * 0.42);
+      for (var b = 0; b < bays; b++) {
+        var x0 = x + b * bay;
+        if (b > 0) rect(x0 - 0.4, top, 0.8, bh, light * 0.42);
+        for (var wy = top + 7.2, row = 0; wy < base - 4; wy += 5.5, row++) {
+          if (b === mid) {
+            rect(x0 + bay * 0.28, wy, bay * 0.44, 3.4, light * 0.14, edge * 0.8);
+          } else {
+            windowAt(x0 + bay * 0.2, wy, bay * 0.2, 3.2, seed * 997 + b * 31 + row * 2);
+            windowAt(x0 + bay * 0.6, wy, bay * 0.2, 3.2, seed * 997 + b * 31 + row * 2 + 1);
+          }
         }
       }
-      bxp += bw;
+      // Stepped gable over the hoist bay, and a turret on each corner.
+      var gx = x + mid * bay;
+      rect(gx, top - 4, bay, 4, brick, edge);
+      rect(gx + bay * 0.2, top - 8, bay * 0.6, 4, brick, edge);
+      rect(gx + bay * 0.38, top - 10.5, bay * 0.24, 2.5, brick, edge);
+      spire(x + 1.2, top, 1.8, 8, light * 0.5);
+      spire(x + bw - 1.2, top, 1.8, 8, light * 0.5);
     }
 
-    var s = h * 0.0105;
-    var zx = 0.15 + ox * 0.8, zy = 0.2 - oy * 0.3;
-    var cx = w * 0.53 - ox * w * 0.04;
-
-    function P(x, y, z) {
-      return [cx + (x - 37.5) * s + (z - 37.5) * s * zx, G - y * s - z * s * zy];
-    }
-
-    // Heinrich-Hertz-Turm, right and behind; runs out of the top of the frame.
-    var tx = cx + h * 0.9 - ox * w * 0.03, tw = h * 0.026, tv = 0.1 + 0.35 * cel.day;
-    var ty = G - h * 0.6;
-    poly([[tx - tw * 0.8, G], [tx + tw * 0.8, G], [tx + tw * 0.5, ty], [tx - tw * 0.5, ty]], tv);
-    fill(tv);
-    ctx.fillRect(tx - h * 0.07, ty - h * 0.05, h * 0.14, h * 0.05);
-    ctx.fillRect(tx - h * 0.05, ty - h * 0.1, h * 0.1, h * 0.03);
-    ctx.fillRect(tx - tw * 0.3, 0, tw * 0.6, ty - h * 0.1);
-    fill(night ? 0.6 : tv * 0.5);
-    ctx.fillRect(tx - h * 0.07, ty - h * 0.035, h * 0.14, h * 0.012);
-    if (night && Math.sin(t * 3) > 0) {
-      dot(tx - h * 0.07, ty - h * 0.05, 0.8, 1);
-      dot(tx + h * 0.07, ty - h * 0.05, 0.8, 1);
-      dot(tx, h * 0.04, 0.8, 1);
-    }
-
-    // Riesenrad on Heiligengeistfeld while the Dom is on.
-    if (domOn()) {
-      var wx = cx - h * 0.95 - ox * w * 0.05, wy = G - h * 0.42, R = h * 0.34;
-      var wv = 0.15 + 0.4 * cel.day, lw = Math.max(1, h * 0.008);
-      line([wx, wy], [wx - R * 0.55, G], lw * 1.5, wv);
-      line([wx, wy], [wx + R * 0.55, G], lw * 1.5, wv);
-      fill(wv);
-      ctx.lineWidth = lw;
-      ctx.beginPath();
-      ctx.arc(wx, wy, R, 0, Math.PI * 2);
-      ctx.stroke();
-      for (var sp = 0; sp < 16; sp++) {
-        var ang = t * 0.15 + (sp * Math.PI) / 8, rx = wx + Math.cos(ang) * R, ry = wy + Math.sin(ang) * R;
-        line([wx, wy], [rx, ry], Math.max(0.6, lw * 0.6), wv * 0.8);
-        fill(wv + 0.15);
-        ctx.fillRect(rx - h * 0.014, ry, h * 0.028, h * 0.03);
-        if (night && (sp + Math.floor(t * 2)) % 2) dot(rx, ry, 0.8, 1);
+    function wasserschloss(c) {
+      var brick = light * 0.45, copper = light * 0.62;
+      poly([[c - 15, WL - 24], [c + 15, WL - 24], [c, WL - 33]], copper, edge);
+      rect(c - 15, WL - 24, 30, 24, brick, edge);
+      rect(c - 4.5, WL - 42, 9, 18, brick, edge);
+      spire(c, WL - 42, 5.5, 14, copper);
+      rect(c - 16, WL - 30, 4, 6, brick, edge);
+      spire(c - 14, WL - 30, 2.6, 7, copper);
+      rect(c + 12, WL - 30, 4, 6, brick, edge);
+      spire(c + 14, WL - 30, 2.6, 7, copper);
+      for (var row = 0; row < 3; row++) {
+        for (var col = 0; col < 6; col++) windowAt(c - 13 + col * 4.6, WL - 21 + row * 6.5, 1.8, 3.6, 50000 + row * 10 + col, true);
       }
+      windowAt(c - 1, WL - 39, 2, 4, 50100, true);
     }
 
-    // Ground.
-    fill(0.03 + 0.04 * cel.day);
-    ctx.fillRect(0, G, w, h - G);
-
-    var sideRight = zx > 0, facing = sideRight ? 1 : -1;
-    var frontV = light * 0.5, sideV = light * Math.max(0.1, 0.3 + 0.4 * sunSide * facing);
-    var topV = when === 'winter' ? 0.1 + 0.85 * light : light * 0.85;
-
-    function box(x0, x1, y0, y1, z0, z1, fv, sv, tv2) {
-      var sx = sideRight ? x1 : x0;
-      poly([P(sx, y0, z0), P(sx, y0, z1), P(sx, y1, z1), P(sx, y1, z0)], sv, edge);
-      poly([P(x0, y0, z0), P(x1, y0, z0), P(x1, y1, z0), P(x0, y1, z0)], fv, edge);
-      poly([P(x0, y1, z0), P(x1, y1, z0), P(x1, y1, z1), P(x0, y1, z1)], tv2, edge);
+    function barkasse(x, base) {
+      poly([[x, base - 3], [x + 24, base - 3], [x + 28, base - 4.5], [x + 26, base], [x + 2, base]], light * 0.18, edge);
+      rect(x + 6, base - 7, 13, 4, light * 0.6, edge);
+      for (var k = 0; k < 4; k++) rect(x + 7.5 + k * 3, base - 6.2, 1.6, 1.8, night ? 0.9 : light * 0.15);
+      line(x + 3, base - 3, x + 3, base - 9, 0.25, light * 0.5);
     }
 
-    function turret(xc, zc) {
-      var a = P(xc, 30, zc), top = P(xc, 45, zc), rx = 5.5 * s, ry = Math.max(0.5, 5.5 * s * zy);
-      var grad = ctx.createLinearGradient(a[0] - rx, 0, a[0] + rx, 0);
-      grad.addColorStop(0, rgb(light * (0.45 - 0.25 * sunSide)));
-      grad.addColorStop(1, rgb(light * (0.45 + 0.25 * sunSide)));
-      ctx.fillStyle = grad;
-      ctx.fillRect(a[0] - rx, top[1], rx * 2, a[1] - top[1]);
+    function ship(x0, x1, base, seed) {
+      poly([[x0, base - 9], [x1, base - 9], [x1 + 9, base - 11], [x1 + 4, base], [x0 + 2, base]], light * 0.2, edge);
+      rect(x0 + 1, base - 3, x1 - x0, 0.9, light * 0.5);
+      var cols = Math.floor((x1 - x0 - 26) / 6.4);
+      for (var c = 0; c < cols; c++) {
+        var n = 2 + Math.floor(hash(seed, c) * 4);
+        for (var k = 0; k < n; k++) {
+          rect(x0 + 20 + c * 6.4, base - 9 - (k + 1) * 2.8, 6.2, 2.8, light * (0.2 + 0.55 * hash(seed + c, k)), edge * 0.6);
+        }
+      }
+      rect(x0 + 5, base - 31, 11, 22, light * 0.75, edge);
+      for (var deck = 0; deck < 5; deck++) {
+        rect(x0 + 6, base - 29 + deck * 4, 9, 1, night ? (hash(seed, deck) > 0.4 ? 0.9 : 0.05) : light * 0.2);
+      }
+      rect(x0 + 3, base - 32, 15, 1.2, light * 0.75, edge);
+      rect(x0 + 9, base - 37, 4, 6, light * 0.3, edge);
+    }
+
+    function craneFrame(xc, base) {
+      var v = light * 0.55;
+      line(xc - 6, base, xc - 6, base - 34, 1.1, v);
+      line(xc + 6, base, xc + 6, base - 34, 1.1, v);
+      line(xc - 6, base - 20, xc + 6, base - 20, 0.6, v);
+      line(xc - 6, base - 34, xc + 6, base - 34, 0.9, v);
+      line(xc - 6, base - 20, xc + 6, base - 34, 0.4, v);
+      line(xc - 6, base - 34, xc - 5, base - 41, 0.9, v);
+      line(xc + 6, base - 34, xc + 5, base - 41, 0.9, v);
+      rect(xc - 7, base - 46, 14, 5, light * 0.6, edge);
+      line(xc - 34, base - 41, xc + 16, base - 41, 1, v);
+      line(xc + 3, base - 60, xc - 4, base - 46, 0.6, v);
+      line(xc + 3, base - 60, xc + 9, base - 46, 0.6, v);
+      line(xc + 3, base - 60, xc - 34, base - 41, 0.3, v);
+      line(xc + 3, base - 60, xc + 16, base - 41, 0.3, v);
+      if (night && blink(2, xc)) dot(xc + 3, base - 61, 0.7, 1);
+      if (night) for (var f = 0; f < 3; f++) dot(xc - 28 + f * 14, base - 40, 0.5, 0.95);
+    }
+
+    // Trolley and spreader. Runs a loading cycle, unless the pointer takes over.
+    function craneLoad(xc, base, i) {
+      var crane = cranes[i] || (cranes[i] = { p: 0.5, drop: 10 });
+      var tp = 0.5 + 0.5 * Math.sin(t * 0.35 + i * 2.1);
+      var td = 6 + 22 * Math.pow(Math.max(0, Math.sin(t * 0.7 + i * 1.3)), 2);
+      var carry = Math.cos(t * 0.35 + i * 2.1) > 0, top = base - 41, p = pointerU();
+      if (p && Math.abs(p.x - (xc - 9)) < 26 && p.y > top - 10) {
+        tp = Math.max(0, Math.min(1, (p.x - (xc - 32)) / 44));
+        td = Math.max(4, Math.min(34, p.y - top));
+        carry = true;
+      }
+      crane.p += (tp - crane.p) * 0.12;
+      crane.drop += (td - crane.drop) * 0.12;
+      var tx = xc - 32 + crane.p * 44;
+      rect(tx - 2, top - 1, 4, 2, light * 0.7, edge);
+      line(tx - 1, top + 1, tx - 1, top + crane.drop, 0.15, light * 0.6);
+      line(tx + 1, top + 1, tx + 1, top + crane.drop, 0.15, light * 0.6);
+      rect(tx - 3.5, top + crane.drop, 7, 0.8, light * 0.6);
+      if (carry) rect(tx - 3.1, top + crane.drop + 0.8, 6.2, 2.8, light * (0.3 + 0.4 * hash(i, 5)), edge);
+    }
+
+    function hall(c) {
+      var brick = light * 0.32, glass = night ? 0.75 : light * 0.18;
+      rect(c - 42, WL - 22, 84, 20, brick, edge);
+      poly([[c - 43, WL - 22], [c + 43, WL - 22], [c + 40, WL - 25], [c - 40, WL - 25]], light * 0.45, edge);
+      for (var k = 0; k < 6; k++) {
+        windowAt(c - 39 + k * 4.2, WL - 17, 2, 7, 60000 + k);
+        windowAt(c + 17 + k * 4.2, WL - 17, 2, 7, 60010 + k);
+      }
+      rect(c - 16, WL - 36, 32, 34, brick, edge);
+      rect(c - 10, WL - 26, 20, 16, glass);
+      ctx.fillStyle = tone(glass);
       ctx.beginPath();
-      ctx.ellipse(a[0], a[1], rx, ry, 0, 0, Math.PI);
+      ctx.arc(X(c), Y(WL - 26), 10 * s, Math.PI, 0);
       ctx.fill();
-      fill(topV);
-      ctx.beginPath();
-      ctx.ellipse(top[0], top[1], rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = rgb(edge);
+      for (var m = -5; m <= 5; m += 5) line(c + m, WL - 26 - (m ? 8.6 : 10), c + m, WL - 10, 0.3, brick);
+      line(c - 10, WL - 18, c + 10, WL - 18, 0.3, brick);
+      ctx.fillStyle = tone(light * 0.55);
+      ctx.strokeStyle = tone(edge);
       ctx.lineWidth = 1;
-      ctx.stroke();
-      line([a[0] - rx, a[1]], [top[0] - rx, top[1]], 1, edge);
-      line([a[0] + rx, a[1]], [top[0] + rx, top[1]], 1, edge);
-    }
-
-    function tree(x, y, z, size, seed) {
-      var base = P(x, y, z), tall = size * (0.4 + 0.6 * growth.g) * s, top = [base[0], base[1] - tall];
-      line(base, top, Math.max(0.7, s * 0.35), 0.06 + 0.1 * light);
-      if (leaf === 0) {
-        line(top, [top[0] - tall * 0.3, top[1] - tall * 0.3], 0.6, 0.08 + 0.1 * light);
-        line(top, [top[0] + tall * 0.25, top[1] - tall * 0.35], 0.6, 0.08 + 0.1 * light);
-        return;
-      }
-      var crown = size * 0.42 * s * (0.6 + 0.4 * leaf) * (0.3 + 0.7 * growth.g);
-      dot(top[0], top[1], crown, light * 0.4);
-      dot(top[0] + crown * 0.35 * sunSide, top[1] - crown * 0.3, crown * 0.6, light * (0.7 + 0.2 * hash(seed, 9)));
-      if (when === 'spring' && hash(seed, 11) > 0.5) dot(top[0] - crown * 0.3, top[1], 0.5, 1);
-    }
-
-    var TIERS = [];
-    for (var k = 0; k < 5; k++) TIERS.push({ a: 9 + 4.5 * k, y0: 39 + 4.2 * k, y1: 43.2 + 4.2 * k });
-
-    function terraceTrees(k) {
-      var a = k < 0 ? 0 : TIERS[k].a, y = k < 0 ? 39 : TIERS[k].y1, next = k + 1 < 5 ? TIERS[k + 1].a : 37.5;
-      var z = (a + next) / 2;
-      for (var x = a + 3; x < 75 - a - 3; x += 6) {
-        var seed = k * 100 + x;
-        tree(x + hash(seed, 1) * 2, y, z + hash(seed, 2), 4 + hash(seed, 3) * 4, seed);
-      }
-      var sx = sideRight ? 75 - z : z;
-      for (var zz = next + 2; zz < 75 - a - 2; zz += 7) tree(sx, y, zz, 3.5 + hash(k, zz) * 3, k * 50 + zz);
-    }
-
-    turret(76, 76);
-    turret(-1, 76);
-    box(0, 75, 0, 39, 0, 75, frontV, sideV, topV);
-
-    // Small windows punched into the concrete.
-    for (var row = 6; row < 36; row += 6) {
-      for (var col = 5; col < 72; col += 6) {
-        var lit = night && hash(row, col) > 0.85, p = P(col, row + 1.6, 0);
-        fill(lit ? 0.9 : light * 0.12);
-        ctx.fillRect(p[0], p[1], Math.max(1, 1.2 * s), Math.max(1, 1.6 * s));
-      }
-    }
-
-    // Ivy on the front and the visible side.
-    VINES.forEach(function (vine, i) {
-      var progress = growth.vines[i] || 0, n = Math.floor(progress * vine.pts.length);
-      if (n < 2) return;
-      var pts = vine.pts.slice(0, n).map(function (q) {
-        return vine.front ? P(q[0], q[1], 0) : P(sideRight ? 75 : 0, q[1], q[0]);
-      });
-      fill(0.05 + 0.06 * light);
-      ctx.lineWidth = Math.max(0.7, 0.35 * s);
       ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (var j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
+      ctx.ellipse(X(c), Y(WL - 36), 12 * s, 9 * s, 0, Math.PI, 0);
+      ctx.fill();
       ctx.stroke();
-      for (var j2 = 1; j2 < pts.length; j2++) {
-        var side = j2 % 2 ? 1 : -1;
-        dot(pts[j2][0] + side * 0.7 * s, pts[j2][1], 0.75 * s, light * (0.62 + 0.3 * hash(i, j2)));
-      }
-      vine.tip = pts[pts.length - 1];
-    });
-
-    terraceTrees(-1);
-    TIERS.forEach(function (tier, k) {
-      box(tier.a, 75 - tier.a, tier.y0, tier.y1, tier.a, 75 - tier.a, frontV * 0.95, sideV * 0.95, topV);
-      for (var x = tier.a + 1.5; x < 75 - tier.a - 2; x += 3) {
-        var p = P(x, tier.y0 + 3.2, tier.a), on = night && hash(k, x) > 0.4;
-        fill(on ? 0.95 : light * 0.25);
-        ctx.fillRect(p[0], p[1], Math.max(1, 1.8 * s), Math.max(1, 1.9 * s));
-      }
-      // The Bergpfad: a ramp zig-zagging up the outside, railing bright.
-      var lo = k % 2 ? 75 - tier.a - 2 : tier.a + 2, hi = k % 2 ? tier.a + 2 : 75 - tier.a - 2;
-      line(P(lo, tier.y0, tier.a - 0.1), P(hi, tier.y1, tier.a - 0.1), Math.max(0.7, 0.5 * s), 0.15 + 0.7 * light);
-      if (k > 0) terraceTrees(k - 1);
-    });
-    for (var rz = 75 - TIERS[4].a - 3; rz > TIERS[4].a; rz -= 7) {
-      for (var rx2 = TIERS[4].a + 3; rx2 < 75 - TIERS[4].a; rx2 += 6) {
-        tree(rx2 + hash(rz, rx2) * 2, TIERS[4].y1, rz, 5 + hash(rx2, rz) * 4, rz * 7 + rx2);
-      }
-    }
-    turret(-1, -1);
-    turret(76, -1);
-
-    // Growth: slow by itself, fast where the pointer hovers ("watering").
-    var near = local && local.x > cx - h * 0.6 && local.x < cx + h * 0.6 && local.y < G;
-    growth.g = Math.min(1, growth.g + dt * (0.002 + (near ? 0.03 : 0)));
-    VINES.forEach(function (vine, i) {
-      var tip = vine.tip || (vine.front ? P(vine.pts[0][0], 0, 0) : P(sideRight ? 75 : 0, 0, vine.pts[0][0]));
-      var close = local && Math.hypot(local.x - tip[0], local.y - tip[1]) < h * 0.18;
-      growth.vines[i] = Math.min(1, (growth.vines[i] || 0) + dt * (close ? 0.12 : 0.0015));
-    });
-    if (now - lastSave > 2000) {
-      lastSave = now;
-      saveGrowth();
+      rect(c - 1.5, WL - 48, 3, 3, light * 0.6, edge);
+      spire(c, WL - 48, 1.8, 4, light * 0.55);
+      rect(c - 46, WL - 27, 6, 25, brick, edge);
+      spire(c - 43, WL - 27, 3.4, 5, light * 0.5);
+      rect(c + 40, WL - 27, 6, 25, brick, edge);
+      spire(c + 43, WL - 27, 3.4, 5, light * 0.5);
     }
 
-    // Weather and water: snow, falling leaves, blossom, drops from the "can".
-    var kind = { winter: 'snow', autumn: 'leaf', spring: 'petal' }[when];
-    var want = kind === 'snow' ? 90 : kind ? 25 : 0;
-    while (particles.filter(function (q) { return q.kind !== 'drop'; }).length < want) {
-      particles.push({ kind: kind, x: Math.random() * w, y: Math.random() * h - h, vx: 0, vy: 0 });
-    }
-    if (near && Math.random() < 0.5) particles.push({ kind: 'drop', x: local.x, y: local.y, vx: 0, vy: h * 0.4 });
-    particles = particles.filter(function (q) {
-      if (q.kind !== 'drop' && q.kind !== kind) return false;
-      var fall = q.kind === 'snow' ? h * 0.12 : q.kind === 'drop' ? q.vy : h * 0.08;
-      q.y += fall * dt;
-      q.x += (q.kind === 'drop' ? 0 : Math.sin(t * 1.3 + q.y * 0.05) * h * 0.04) * dt;
-      if (q.kind === 'drop') q.vy += h * 2 * dt;
-      fill(q.kind === 'leaf' ? light * 0.7 : 1);
-      ctx.fillRect(Math.round(q.x - ox * w * 0.06), Math.round(q.y), q.kind === 'leaf' ? 2 : 1, 1);
-      if (q.y > G + 2) {
-        if (q.kind === 'drop') return false;
-        q.y = -2;
-        q.x = Math.random() * w;
+    function stall(x, base) {
+      line(x, base, x, base - 11, 0.4, light * 0.5);
+      line(x + 15, base, x + 15, base - 11, 0.4, light * 0.5);
+      rect(x, base - 5, 15, 5, light * 0.35, edge * 0.8);
+      for (var k = 0; k < 6; k++) {
+        poly([[x - 1 + k * 2.83, base - 11], [x - 1 + (k + 1) * 2.83, base - 11], [x + (k + 1) * 2.5, base - 15], [x + k * 2.5, base - 15]],
+          k % 2 ? light * 0.95 : light * 0.15);
       }
-      return true;
+      if (night) for (var b = 0; b < 5; b++) dot(x + 1.5 + b * 3, base - 10.4, 0.45, 1);
+    }
+
+    function cutter(x, base) {
+      poly([[x, base - 4], [x + 20, base - 4], [x + 23, base - 6], [x + 21, base], [x + 2, base]], light * 0.22, edge);
+      rect(x + 13, base - 9, 6, 5, light * 0.65, edge);
+      rect(x + 14, base - 8, 1.6, 1.6, night ? 0.9 : light * 0.15);
+      rect(x + 16.5, base - 8, 1.6, 1.6, night ? 0.9 : light * 0.15);
+      line(x + 7, base - 4, x + 7, base - 18, 0.35, light * 0.55);
+      line(x + 7, base - 16, x - 4, base - 8, 0.2, light * 0.5);
+      line(x + 7, base - 16, x + 18, base - 10, 0.2, light * 0.5);
+      if (night) dot(x + 7, base - 18.5, 0.5, 1);
+    }
+
+    function houses(seedBase, top, bottom) {
+      for (var hx = -30, i = 0; hx < W + 30; i++) {
+        var hw = 8 + hash(seedBase + i, 4) * 9, hh = top + hash(seedBase + i, 6) * (bottom - top);
+        rect(hx, WL - 3 - hh, hw, hh, light * 0.2, edge * 0.4);
+        poly([[hx, WL - 3 - hh], [hx + hw, WL - 3 - hh], [hx + hw / 2, WL - 7 - hh]], light * 0.26, edge * 0.4);
+        if (night && hash(seedBase + i, 8) > 0.5) dot(hx + hw / 2, WL - 3 - hh / 2, 0.45, 0.9);
+        hx += hw + 1;
+      }
+    }
+
+    // ---- the four views ----
+
+    function speicherstadt() {
+      layer(0.12, function () {
+        rect(W * 0.2 - 3, WL - 30, 6, 24, light * 0.14, edge * 0.5);
+        spire(W * 0.2, WL - 30, 3, 42, light * 0.16);
+        rect(W * 0.76 - 2.6, WL - 26, 5.2, 20, light * 0.14, edge * 0.5);
+        spire(W * 0.76, WL - 26, 2.6, 28, light * 0.16);
+      });
+      layer(0.45, function () {
+        // The Wasserschloss stands where two canals fork, so the row parts behind it.
+        var front = -ox * w * 0.08 * 0.7, gap = W * 0.5 + (front - shift) / s;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, X(gap - 20), h);
+        ctx.rect(X(gap + 20), 0, w, h);
+        ctx.clip();
+        for (var x = -40, i = 0; x < W + 40; i++) {
+          var bw = 42 + hash(i, 1) * 26;
+          warehouse(x, WL - 3, bw, 34 + hash(i, 2) * 10, i + 1);
+          x += bw + 5;
+        }
+        ctx.restore();
+        warehouse(gap - 16, WL - 3, 32, 22, 99);
+        rect(-60, WL - 3, W + 120, 3, light * 0.16, edge);
+      });
+      layer(0.7, function () {
+        wasserschloss(W * 0.5);
+        for (var lx = 12; lx < W; lx += 30) {
+          line(lx, WL - 3, lx, WL - 9, 0.35, light * 0.3);
+          dot(lx, WL - 9.5, 0.8, night ? 1 : light * 0.6);
+        }
+      });
+      floating(0.8, WL + 7, function () { barkasse(((t * 6) % (W + 80)) - 40, WL + 7); });
+    }
+
+    function harbour() {
+      layer(0.12, function () {
+        rect(-60, WL - 4, W + 120, 4, light * 0.12, edge * 0.5);
+        for (var fx = 10, i = 0; fx < W; i++) {
+          var v = light * 0.18;
+          line(fx, WL - 4, fx, WL - 18, 0.5, v);
+          line(fx + 5, WL - 4, fx + 5, WL - 18, 0.5, v);
+          line(fx - 10, WL - 20, fx + 9, WL - 20, 0.5, v);
+          line(fx + 2, WL - 26, fx - 10, WL - 20, 0.25, v);
+          fx += 38 + hash(i, 3) * 30;
+        }
+      });
+      var count = Math.max(2, Math.round(W / 120)), x0 = W * 0.1, x1 = W * 0.86;
+      function at(i) { return x0 + 10 + ((i + 0.5) * (x1 - x0)) / count; }
+      layer(0.35, function () { for (var i = 0; i < count; i++) craneFrame(at(i), WL - 1); });
+      layer(0.45, function () { ship(x0, x1, WL + 1, 7); });
+      layer(0.35, function () { for (var i = 0; i < count; i++) craneLoad(at(i), WL - 1, i); });
+    }
+
+    function elbe() {
+      layer(0.1, function () {
+        rect(-60, WL - 3, W + 120, 3, light * 0.14, edge * 0.5);
+        houses(300, 2, 7);
+        // St. Michaelis: nave, tower, and the stacked copper top.
+        var m = W * 0.3;
+        rect(m - 18, WL - 19, 36, 16, light * 0.26, edge * 0.8);
+        poly([[m - 18, WL - 19], [m + 18, WL - 19], [m, WL - 27]], light * 0.34, edge * 0.8);
+        rect(m - 3.8, WL - 48, 7.6, 45, light * 0.32, edge);
+        rect(m - 3, WL - 55, 6, 7, light * 0.5, edge);
+        rect(m - 2.1, WL - 60, 4.2, 5, light * 0.55, edge);
+        dot(m, WL - 61.5, 2, light * 0.6);
+        spire(m, WL - 63, 0.8, 9, light * 0.6);
+        // Elbphilharmonie: brick Kaispeicher, glass wave on top.
+        var e = W * 0.62, half = 32, base = WL - 21;
+        rect(e - half, base, half * 2, 18, light * 0.3, edge);
+        for (var row = 0; row < 4; row++) {
+          for (var col = 0; col < 20; col++) {
+            rect(e - half + 2 + col * 3.1, base + 2 + row * 3.8, 1.1, 1.8, night && hash(col, row) > 0.7 ? 0.8 : light * 0.12);
+          }
+        }
+        var wave = [[0, 10], [9, 17], [16, 13], [25, 23], [35, 16], [43, 20], [53, 13], [64, 9]];
+        var pts = [[e - half, base]];
+        wave.forEach(function (q) { pts.push([e - half + q[0], base - q[1]]); });
+        pts.push([e + half, base]);
+        poly(pts, light * 0.72, edge);
+        ctx.save();
+        path(pts);
+        ctx.clip();
+        for (var gy = 2.5; gy < 24; gy += 2.6) line(e - half, base - gy, e + half, base - gy, 0.25, light * 0.4);
+        if (night) for (var n = 0; n < 45; n++) dot(e - half + 1 + hash(n, 1) * 62, base - 1 - hash(n, 2) * 20, 0.45, 1);
+        ctx.restore();
+      });
+      floating(0.4, WL + 8, function () {
+        var x = ((t * 2.5) % (W + 260)) - 200;
+        ship(x, x + 150, WL + 8, 3);
+      });
+      floating(0.7, WL + 16, function () { barkasse(W + 40 - ((t * 7) % (W + 80)), WL + 16); });
+      floating(0.85, WL + 22, function () {
+        var bx2 = W * 0.82, bob = Math.sin(t * 1.5) * 0.4, base = WL + 22 + bob;
+        poly([[bx2 - 1.6, base], [bx2 + 1.6, base], [bx2, base - 5]], light * 0.5, edge);
+        if (blink(2.5, 1)) dot(bx2, base - 5.5, 0.5, 1);
+      });
+    }
+
+    function fischmarkt() {
+      layer(0.15, function () { houses(100, 10, 22); });
+      layer(0.45, function () { hall(W * 0.5); });
+      layer(0.65, function () {
+        rect(-60, WL - 2, W + 120, 2, light * 0.16, edge);
+        for (var sx = W * 0.5 - 95; sx < W * 0.5 + 95; sx += 19) stall(sx, WL - 2);
+      });
+      floating(0.8, WL + 7, function () { cutter(W * 0.18, WL + 7 + Math.sin(t * 1.2) * 0.4); });
+    }
+
+    ({ speicherstadt: speicherstadt, harbour: harbour, elbe: elbe, fischmarkt: fischmarkt })[view]();
+
+    // ---- water: the scene above, mirrored and wobbling; the pointer drops rings ----
+
+    if (react && local && local.y > wl && now - lastRipple > 150 &&
+        (!lastLocal || Math.hypot(local.x - lastLocal.x, local.y - lastLocal.y) > 2)) {
+      lastRipple = now;
+      lastLocal = { x: local.x, y: local.y };
+      ripples.push({ x: local.x, y: local.y, t0: now });
+    }
+    ripples = ripples.filter(function (q) { return now - q.t0 < 3000; }).slice(-6);
+
+    var frame = ctx.getImageData(0, 0, w, h), fd = frame.data;
+    for (var wy = wl; wy < h; wy++) {
+      var dy = wy - wl, depth = dy / Math.max(1, h - wl);
+      for (var wx = 0; wx < w; wx++) {
+        var off = Math.sin(dy * 0.8 + t * 2 + wx * 0.015) * (0.5 + depth * 3);
+        for (var q = 0; q < ripples.length; q++) {
+          var rp = ripples[q], age = (now - rp.t0) / 1000, dd = Math.hypot(wx - rp.x, (wy - rp.y) * 3);
+          off += Math.sin(dd * 0.35 - age * 7) * Math.exp(-age * 1.2 - dd * 0.025) * 6;
+        }
+        var sy = Math.max(0, wl - 1 - dy), sx = Math.max(0, Math.min(w - 1, Math.round(wx + off)));
+        var wv = (fd[(sy * w + sx) * 4] / 255) * (0.5 - 0.2 * depth) * (0.85 + 0.15 * Math.sin(dy * 1.3 + t * 3)) + 0.02;
+        var spread = w * 0.015 + depth * w * 0.05, glint = Math.exp(-Math.pow((wx - bx) / spread, 2));
+        if (glint > 0.05 && hash(wx + Math.floor(t * 5), wy) > 0.75) wv += glint * (cel.sun ? 0.7 : 0.5) * (1 - depth * 0.6);
+        var wi = (wy * w + wx) * 4, wc = Math.round(Math.min(1, wv) * 255);
+        fd[wi] = fd[wi + 1] = fd[wi + 2] = wc;
+      }
+    }
+    ctx.putImageData(frame, 0, 0);
+    afloat.forEach(function (draw) { draw(); });
+
+    // ---- gulls (they scatter from the pointer) and winter snow ----
+
+    var flockSize = view === 'fischmarkt' ? 12 : 4;
+    while (gulls.length < flockSize) gulls.push({ x: Math.random() * W, y: 8 + Math.random() * 30, a: Math.random() * 6.28, sp: 10 + Math.random() * 6 });
+    gulls.length = flockSize;
+    var p = react && local ? { x: local.x / s, y: local.y / s } : null;
+    gulls.forEach(function (g, i) {
+      g.a += (hash(i, Math.floor(t * 2)) - 0.5) * 2 * dt;
+      var vx = Math.cos(g.a) * g.sp, vy = Math.sin(g.a) * g.sp * 0.4;
+      if (p) {
+        var gx = g.x - p.x, gy = g.y - p.y, gd = Math.hypot(gx, gy);
+        if (gd < 30 && gd > 0.01) {
+          g.a = Math.atan2(gy, gx);
+          vx += (gx / gd) * 70 * (1 - gd / 30);
+          vy += (gy / gd) * 70 * (1 - gd / 30);
+        }
+      }
+      if (g.y < 6) vy += 15;
+      if (g.y > WL - 14) vy -= 15;
+      g.x += vx * dt;
+      g.y += vy * dt;
+      if (g.x < -10) g.x = W + 10;
+      if (g.x > W + 10) g.x = -10;
+      var f = Math.sin(t * 9 + i * 1.7), gv = night ? 0.6 : 1;
+      line(g.x - 3, g.y - 1.2 * f, g.x, g.y, 0.35, gv);
+      line(g.x, g.y, g.x + 3, g.y - 1.2 * f, 0.35, gv);
     });
+
+    var month = new Date().getMonth();
+    if (month === 11 || month < 2) {
+      while (flakes.length < 70) flakes.push({ x: Math.random() * W, y: Math.random() * 100 });
+      flakes.forEach(function (fl, i) {
+        fl.y += 8 * dt;
+        fl.x += Math.sin(t + i) * 2 * dt;
+        if (fl.y > 100) {
+          fl.y = 0;
+          fl.x = Math.random() * W;
+        }
+        ctx.fillStyle = rgb(1);
+        ctx.fillRect(Math.round(X(fl.x) - ox * w * 0.1), Math.round(Y(fl.y)), 1, 1);
+      });
+    }
 
     // Read back; fade the bottom into the page colour so the banner has no edge.
     var data = ctx.getImageData(0, 0, w, h).data, lum = new Float32Array(w * h);
     var page = root.classList.contains('light') ? 1 : 0;
-    for (var q = 0; q < lum.length; q++) {
-      var f = smooth(0.82, 1, Math.floor(q / w) / h), val = data[q * 4] / 255;
-      lum[q] = val + (page - val) * f;
+    for (var li = 0; li < lum.length; li++) {
+      var fade = smooth(0.85, 1, Math.floor(li / w) / h), val = data[li * 4] / 255;
+      lum[li] = val + (page - val) * fade;
     }
     return lum;
   }
@@ -713,17 +882,19 @@
       if (document.querySelector('.name')) banner.classList.add('home');
       document.body.insertBefore(banner, document.body.firstChild);
     }
+    var view = hamburgView(), picture = VIEWS.indexOf(view) >= 0;
+    banner.classList.toggle('picture', picture);
     var w = Math.ceil(banner.clientWidth / state.px);
     var h = Math.ceil(banner.clientHeight / state.px);
     var react = state.parallax && !still;
     var ox = react ? pointer.x - 0.5 : 0, oy = react ? pointer.y - 0.5 : 0;
-    var lum = state.scene === 'pond' ? pondScene(w, h)
+    var lum = picture ? hamburgScene(view, w, h, clock, ox, oy)
+      : state.scene === 'pond' ? pondScene(w, h)
       : state.scene === 'globe' ? globe(w, h, clock, ox, oy)
-      : state.scene === 'bunker' ? bunkerScene(w, h, clock, ox, oy)
       : sky(w, h, clock / 40, ox, oy);
     var c = colours();
-    // The bunker is a picture: bright stays light in both themes.
-    if (state.scene === 'bunker') paint(banner, dither(lum, w, h), w, h, c.light, c.dark);
+    // Hamburg views are pictures: bright stays light in both themes.
+    if (picture) paint(banner, dither(lum, w, h), w, h, c.light, c.dark);
     else paint(banner, dither(lum, w, h), w, h, c.ink, c.bg);
   }
 
@@ -915,17 +1086,14 @@
   // ---- panel ----
 
   var SCENES = [
-    ['sky', 'Sky (time of day)'],
+    ['hamburg', 'Hamburg (by section)'],
+    ['speicherstadt', 'Speicherstadt'],
+    ['harbour', 'Harbour'],
+    ['elbe', 'Elbe'],
+    ['fischmarkt', 'Fischmarkt'],
+    ['sky', 'Sea and sky'],
     ['pond', 'Pond'],
-    ['globe', 'Globe'],
-    ['bunker', 'Feldstraßenbunker']
-  ];
-  var SEASON_OPTIONS = [
-    ['auto', 'Today'],
-    ['spring', 'Spring'],
-    ['summer', 'Summer'],
-    ['autumn', 'Autumn'],
-    ['winter', 'Winter']
+    ['globe', 'Globe']
   ];
   var TIME_OPTIONS = [
     ['auto', 'Your clock'],
@@ -991,7 +1159,6 @@
     form.append(
       select('scene', 'Scene', SCENES),
       select('time', 'Time', TIME_OPTIONS),
-      select('season', 'Season', SEASON_OPTIONS),
       select('algo', 'Dither', ALGOS),
       select('px', 'Pixel', [[1, '1px'], [2, '2px'], [3, '3px'], [4, '4px']])
     );
@@ -1005,15 +1172,7 @@
       details.replaceWith(panel());
       document.getElementById('lab').open = true;
     });
-    var replant = document.createElement('button');
-    replant.type = 'button';
-    replant.textContent = 'Replant bunker';
-    replant.addEventListener('click', function () {
-      growth = { g: 0, vines: [] };
-      saveGrowth();
-      redraw();
-    });
-    form.append(replant, reset);
+    form.append(reset);
     form.addEventListener('submit', function (e) { e.preventDefault(); });
     details.append(summary, form);
     // nav.js listens on document; keep panel keystrokes from navigating away.

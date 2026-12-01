@@ -68,6 +68,8 @@
   image-rendering: pixelated;
 }
 
+#lab-sky.picture { height: 15rem; }
+
 #lab-sky.home { height: 20rem; }
 
 .lab-sky #theme { background-color: var(--bg); }
