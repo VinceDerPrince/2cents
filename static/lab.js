@@ -414,7 +414,7 @@
   // ---- Almond Blossom (Van Gogh, 1890), grown in 3D at the foot of the page ----
   // Units are u (100 u = canvas height); z runs away from the viewer.
 
-  var almond = null, petals = [], wind = 0, lastWind = null;
+  var almond = null, petals = [], wind = 0, lastWind = null, gusts = [];
 
   // Gnarled branches rising from the ground, side shoots, twigs, blossoms on spurs and tips.
   function growAlmond(W) {
@@ -565,30 +565,33 @@
       pen.stroke();
     }
 
-    // The pointer is the wind: moving over the tree gusts, stillness calms.
+    // The pointer is the wind: along its path it leaves puffs that push whatever
+    // they reach, tips most and roots not at all. Each puff dies away with a
+    // swing back past rest, so the branches spring rather than drift home.
     if (react && local) {
-      if (lastWind) wind = Math.min(3, wind + Math.hypot(local.x - lastWind.x, local.y - lastWind.y) * 0.01);
-      lastWind = { x: local.x, y: local.y };
+      var pu = { x: local.x / s, y: local.y / s };
+      if (lastWind && Math.hypot(pu.x - lastWind.x, pu.y - lastWind.y) > 0.5) {
+        gusts.push({ x: pu.x, y: pu.y, vx: (pu.x - lastWind.x) * 0.8, vy: (pu.y - lastWind.y) * 0.8, age: 0 });
+      }
+      lastWind = pu;
     } else {
       lastWind = null;
     }
-    wind *= Math.pow(0.4, dt);
+    wind = 0;
+    gusts = gusts.filter(function (g) {
+      g.age += dt;
+      g.k = Math.exp(-g.age * 2.2) * Math.cos(g.age * 5);
+      wind += Math.hypot(g.vx, g.vy) * Math.exp(-g.age * 2.2) * 0.02;
+      return g.age < 2;
+    }).slice(-24);
+    wind = Math.min(3, wind);
 
     var F = 220, CX = W / 2, CY = 60, CZ = 20;
     var LIGHT = vnorm([-0.5, -0.7, -0.5]);
-    var yawMax = 0.5 * Math.min(1, 320 / W);
-    var yaw = (react ? ox * yawMax * 2 : 0) + Math.sin(t * 0.07) * 0.04, pitch = react ? oy * 0.3 : 0;
-    var cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
 
     function project(p) {
-      var x = p[0] - CX, y = p[1] - CY, z = p[2] - CZ;
-      var x1 = x * cyw + z * syw, z1 = -x * syw + z * cyw;
-      var y1 = y * cp - z1 * sp, z2 = y * sp + z1 * cp + CZ, k = F / (F + z2);
-      return [CX + x1 * k, CY + y1 * k, z2, k];
-    }
-    function rest(p) {
       var k = F / (F + p[2]);
-      return [CX + (p[0] - CX) * k, CY + (p[1] - CY) * k];
+      return [CX + (p[0] - CX) * k, CY + (p[1] - CY) * k, p[2], k];
     }
     function fog(z) { return Math.max(0, Math.min(0.3, (z - 10) / 200)); }
     function mix(v, f) { return v + (PAGE - v) * f; }
@@ -597,38 +600,57 @@
       pin.x = Math.round((screen[0] - home[0]) * s);
       pin.y = Math.round((screen[1] - home[1]) * s);
     }
-
-    var gust = 1 + wind * 1.5;
-    function sway(reach, trunk) {
-      var amp = Math.pow(reach / 100, 1.5) * 1.2 * gust, ph = trunk * 1.7;
-      return [Math.sin(t * 0.9 + ph + reach * 0.04) * amp, Math.cos(t * 0.7 + ph + reach * 0.03) * amp * 0.4, 0];
+    // The pointer's push at p, from every live puff within reach.
+    function blowAt(p) {
+      var r = project(p), bx = 0, by = 0;
+      for (var i = 0; i < gusts.length; i++) {
+        var g = gusts[i], f = g.k * Math.exp(-(Math.pow(r[0] - g.x, 2) + Math.pow(r[1] - g.y, 2)) / 900);
+        bx += g.vx * f;
+        by += g.vy * f;
+      }
+      return [Math.max(-30, Math.min(30, bx)), Math.max(-30, Math.min(30, by))];
     }
 
-    // Petals shaken loose: more in a gust. They tumble down in depth and settle out of view.
-    if (petals.length < 40 && Math.random() < dt * (0.4 + wind * 5)) {
+    // A breeze always, plus the pointer's push where it passes.
+    function sway(p, reach, trunk) {
+      var flex = Math.pow(reach / 100, 1.5), amp = flex * 1.2, ph = trunk * 1.7, push = blowAt(p);
+      return [
+        Math.sin(t * 0.9 + ph + reach * 0.04) * amp + push[0] * flex * 0.6,
+        Math.cos(t * 0.7 + ph + reach * 0.03) * amp * 0.4 + push[1] * flex * 0.3,
+        0
+      ];
+    }
+
+    // Petals shaken loose where the wind blows; they ride the gust, then tumble down.
+    if (petals.length < 40 && Math.random() < dt * (0.3 + wind * 6)) {
       var src = almond.blooms[Math.floor(Math.random() * almond.blooms.length)];
+      for (var tries = 0; tries < 8 && wind > 0.2 && Math.abs(blowAt(src.c)[0]) < 2; tries++) {
+        src = almond.blooms[Math.floor(Math.random() * almond.blooms.length)];
+      }
       if (!src.bud) {
         petals.push({
-          p: vadd(src.c, sway(src.reach, src.trunk)),
-          v: [1 + wind * 6, 4 + Math.random() * 3, (Math.random() - 0.5) * 4],
+          p: vadd(src.c, sway(src.c, src.reach, src.trunk)),
+          v: [blowAt(src.c)[0] * 0.5, 4 + Math.random() * 3, (Math.random() - 0.5) * 4],
           spin: Math.random() * 6.28, spinV: 2 + Math.random() * 3, r: src.r * 0.5
         });
       }
     }
     petals = petals.filter(function (pt) {
-      pt.v[0] += (wind * 4 - pt.v[0] * 0.3) * dt;
+      var blow = blowAt(pt.p), strong = Math.min(1, Math.hypot(blow[0], blow[1]) / 10);
+      pt.v[0] += (blow[0] * 3 - pt.v[0] * 0.3) * dt;
+      pt.v[1] += (blow[1] * 3 + (5 - pt.v[1]) * 0.3) * dt;
       pt.p = vadd(pt.p, vmul([pt.v[0] + Math.sin(t * 2 + pt.spin) * 2, pt.v[1], pt.v[2]], dt));
-      pt.spin += pt.spinV * dt;
-      return pt.p[1] < 108;
+      pt.spin += pt.spinV * dt * (1 + strong * 3);
+      return pt.p[1] < 108 && pt.p[0] > -40 && pt.p[0] < W + 40;
     });
 
     var items = [];
     almond.segs.forEach(function (sg) {
-      var a = project(vadd(sg.a, sway(sg.reach, sg.trunk))), b = project(vadd(sg.b, sway(sg.reach2, sg.trunk)));
+      var a = project(vadd(sg.a, sway(sg.a, sg.reach, sg.trunk))), b = project(vadd(sg.b, sway(sg.b, sg.reach2, sg.trunk)));
       items.push({ z: (a[2] + b[2]) / 2, seg: sg, a: a, b: b });
     });
     almond.blooms.forEach(function (bl) {
-      var c = vadd(bl.c, sway(bl.reach, bl.trunk));
+      var c = vadd(bl.c, sway(bl.c, bl.reach, bl.trunk));
       items.push({ z: project(c)[2], bloom: bl, c: c });
     });
     petals.forEach(function (pt) { items.push({ z: project(pt.p)[2], petal: pt }); });
@@ -655,13 +677,13 @@
       if (it.seg) {
         var sg = it.seg, k = (it.a[3] + it.b[3]) / 2, a = it.a, b = it.b;
         var mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        pinTo(mid, rest(vmul(vadd(sg.a, sg.b), 0.5)), false);
+        pinTo(mid, project(vmul(vadd(sg.a, sg.b), 0.5)), false);
         line(a[0], a[1], b[0], b[1], (sg.w + 1.2) * k, mix(BR[0], f));
         line(a[0], a[1], b[0], b[1], sg.w * k, mix(BR[1], f));
         line(a[0] - 0.4 * k, a[1] - 0.4 * k, b[0] - 0.4 * k, b[1] - 0.4 * k, sg.w * 0.3 * k, mix(BR[2], f));
       } else if (it.bloom) {
         var bl = it.bloom, pc = project(it.c);
-        pinTo(pc, rest(bl.c), true);
+        pinTo(pc, project(bl.c), true);
         if (bl.bud) {
           dot(pc[0], pc[1], bl.r * 0.5 * pc[3] + 0.4, mix(0.12, f));
           dot(pc[0], pc[1], bl.r * 0.42 * pc[3], mix(0.95, f));
