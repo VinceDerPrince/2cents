@@ -6,7 +6,7 @@
     scene: 'hamburg',
     time: 'auto',
     season: 'auto',
-    algo: 'bayer8',
+    algo: 'obra',
     px: 2,
     bits: false,
     sky: false,
@@ -77,20 +77,50 @@
   }
 
   var MATRIX = { 4: bayer(4), 8: bayer(8) };
+  // 128×128 void-and-cluster blue noise, the size Obra Dinn uses. Shipped as
+  // an image because the CSP allows same-origin images but not fetch.
+  var BLUE = null;
+  (function () {
+    var img = new Image();
+    img.onload = function () {
+      var c = document.createElement('canvas');
+      c.width = c.height = 128;
+      var g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      var d = g.getImageData(0, 0, 128, 128).data;
+      BLUE = new Float32Array(128 * 128);
+      for (var i = 0; i < BLUE.length; i++) BLUE[i] = (d[i * 4] + 0.5) / 256;
+      if (document.readyState !== 'loading') redraw();
+    };
+    img.src = '/static/bluenoise.png';
+  })();
+
   var KERNELS = {
     atkinson: [[1, 0, 1 / 8], [2, 0, 1 / 8], [-1, 1, 1 / 8], [0, 1, 1 / 8], [1, 1, 1 / 8], [0, 2, 1 / 8]],
     floyd: [[1, 0, 7 / 16], [-1, 1, 3 / 16], [0, 1, 5 / 16], [1, 1, 1 / 16]]
   };
 
-  function dither(lum, w, h) {
+  // Ordered methods threshold each pixel against a tiling map. A scene mask can
+  // pin the map to what moves (green, blue: pattern offset) and, in Obra Dinn
+  // mode, pick Bayer for objects of interest (red) and blue noise for the rest.
+  function dither(lum, w, h, mask) {
     var out = new Uint8Array(w * h), x, y, i;
     var algo = state.algo;
-    if (algo === 'bayer4' || algo === 'bayer8') {
+    if (algo === 'bayer4' || algo === 'bayer8' || algo === 'blue' || algo === 'obra') {
       var n = algo === 'bayer4' ? 4 : 8, m = MATRIX[n];
+      var blue = (algo === 'blue' || algo === 'obra') && BLUE;
       for (y = 0; y < h; y++) {
         for (x = 0; x < w; x++) {
           i = y * w + x;
-          out[i] = lum[i] > m[(y % n) * n + (x % n)] ? 1 : 0;
+          var mx = x, my = y, useBlue = blue;
+          if (mask) {
+            var pinned = mask.pins[(mask.data[i * 4 + 1] >> 4) | ((mask.data[i * 4 + 2] >> 4) << 4)] || mask.pins[0];
+            mx = x - pinned.x;
+            my = y - pinned.y;
+            if (algo === 'obra' && pinned.hot) useBlue = false;
+          }
+          var limit = useBlue ? BLUE[(my & 127) * 128 + (mx & 127)] : m[(my & (n - 1)) * n + (mx & (n - 1))];
+          out[i] = lum[i] > limit ? 1 : 0;
         }
       }
       return out;
@@ -381,7 +411,7 @@
     return HAMBURG[location.pathname.split('/')[1] || ''] || 'speicherstadt';
   }
 
-  var stage = null, local = null, ripples = [], lastRipple = 0, lastLocal = null;
+  var stage = null, maskStage = null, sceneMask = null, local = null, ripples = [], lastRipple = 0, lastLocal = null;
   var gulls = [], swans = [], cranes = [], flakes = [], litWindows = {}, lastFrame = 0;
 
   function rgb(v) {
@@ -396,6 +426,46 @@
       stage.height = h;
     }
     var ctx = stage.getContext('2d', { willReadFrequently: true });
+    if (!maskStage) maskStage = document.createElement('canvas');
+    if (maskStage.width !== w || maskStage.height !== h) {
+      maskStage.width = w;
+      maskStage.height = h;
+    }
+    var mctx = maskStage.getContext('2d', { willReadFrequently: true });
+    mctx.setTransform(1, 0, 0, 1, 0, 0);
+    mctx.fillStyle = 'rgb(0,8,8)';
+    mctx.fillRect(0, 0, w, h);
+
+    // Every shape also lands on the mask, coloured with an id into `pins`: the
+    // offset that pins the dither pattern to it, and whether it is an object of
+    // interest. Ids sit 16 levels apart, because antialiased blending drifts a
+    // colour by a level or two and an exact offset would not survive it.
+    var pin = { x: 0, y: 0, hot: false }, pins = [{ x: 0, y: 0, hot: false }], pinIds = { '0,0,false': 0 };
+    function pinColour() {
+      var key = Math.round(pin.x) + ',' + Math.round(pin.y) + ',' + pin.hot;
+      var id = pinIds[key];
+      if (id === undefined && pins.length < 256) {
+        id = pinIds[key] = pins.length;
+        pins.push({ x: Math.round(pin.x), y: Math.round(pin.y), hot: pin.hot });
+      }
+      id = id || 0;
+      return 'rgb(0,' + ((id & 15) * 16 + 8) + ',' + ((id >> 4) * 16 + 8) + ')';
+    }
+    var pen = new Proxy(ctx, {
+      get: function (target, key) {
+        var value = target[key];
+        if (typeof value !== 'function') return value;
+        return function () {
+          value.apply(ctx, arguments);
+          mctx[key].apply(mctx, arguments);
+        };
+      },
+      set: function (target, key, value) {
+        ctx[key] = value;
+        mctx[key] = key === 'fillStyle' || key === 'strokeStyle' ? pinColour() : value;
+        return true;
+      }
+    });
     var cel = celestial(hour());
     var light = 0.25 + 0.75 * cel.day, night = cel.day < 0.5;
     // Obra Dinn's trick: dark fields, bright edges. Every shape gets a rim.
@@ -435,76 +505,91 @@
     function tone(v) { return rgb(v * dim); }
 
     function rect(x, y, rw, rh, v, rim) {
-      ctx.fillStyle = tone(v);
-      ctx.fillRect(X(x), Y(y), rw * s, rh * s);
+      pen.fillStyle = tone(v);
+      pen.fillRect(X(x), Y(y), rw * s, rh * s);
       if (rim && rw * s > 2 && rh * s > 2) {
-        ctx.strokeStyle = tone(rim);
-        ctx.lineWidth = 1;
-        ctx.strokeRect(X(x) + 0.5, Y(y) + 0.5, rw * s - 1, rh * s - 1);
+        pen.strokeStyle = tone(rim);
+        pen.lineWidth = 1;
+        pen.strokeRect(X(x) + 0.5, Y(y) + 0.5, rw * s - 1, rh * s - 1);
       }
     }
 
     function path(pts) {
-      ctx.beginPath();
-      ctx.moveTo(X(pts[0][0]), Y(pts[0][1]));
-      for (var i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Y(pts[i][1]));
-      ctx.closePath();
+      pen.beginPath();
+      pen.moveTo(X(pts[0][0]), Y(pts[0][1]));
+      for (var i = 1; i < pts.length; i++) pen.lineTo(X(pts[i][0]), Y(pts[i][1]));
+      pen.closePath();
     }
 
     function poly(pts, v, rim) {
       path(pts);
-      ctx.fillStyle = tone(v);
-      ctx.fill();
+      pen.fillStyle = tone(v);
+      pen.fill();
       if (rim) {
-        ctx.strokeStyle = tone(rim);
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        pen.strokeStyle = tone(rim);
+        pen.lineWidth = 1;
+        pen.stroke();
       }
     }
 
     function line(x1, y1, x2, y2, width, v) {
-      ctx.strokeStyle = tone(v);
-      ctx.lineWidth = Math.max(0.8, width * s);
-      ctx.beginPath();
-      ctx.moveTo(X(x1), Y(y1));
-      ctx.lineTo(X(x2), Y(y2));
-      ctx.stroke();
+      pen.strokeStyle = tone(v);
+      pen.lineWidth = Math.max(0.8, width * s);
+      pen.beginPath();
+      pen.moveTo(X(x1), Y(y1));
+      pen.lineTo(X(x2), Y(y2));
+      pen.stroke();
     }
 
     // Anything under a pixel becomes one crisp pixel; antialiased specks dither away.
     function dot(x, y, radius, v) {
-      ctx.fillStyle = tone(v);
+      pen.fillStyle = tone(v);
       if (radius * s < 0.9) {
-        ctx.fillRect(Math.round(X(x)), Math.round(Y(y)), 1, 1);
+        pen.fillRect(Math.round(X(x)), Math.round(Y(y)), 1, 1);
         return;
       }
-      ctx.beginPath();
-      ctx.arc(X(x), Y(y), radius * s, 0, Math.PI * 2);
-      ctx.fill();
+      pen.beginPath();
+      pen.arc(X(x), Y(y), radius * s, 0, Math.PI * 2);
+      pen.fill();
     }
 
     function spire(x, base, half, height, v) {
       poly([[x - half, base], [x + half, base], [x, base - height]], v, edge);
     }
 
+    // Layers and moving things snap to whole pixels, so the pinned dither moves
+    // exactly with them instead of re-rolling every antialiased edge.
+    function snap(u) { return Math.round(u * s) / s; }
+
     function layer(depth, draw) {
-      shift = -ox * w * 0.08 * depth;
+      shift = Math.round(-ox * w * 0.08 * depth);
+      pin.x = shift;
       draw();
       shift = 0;
+      pin.x = 0;
     }
 
     // Boats and buoys sit below the waterline, so they carry their own reflection.
-    function floating(depth, base, draw) {
+    // Anything afloat is an object of interest: Bayer, its pattern riding along
+    // with it when `at` gives its position.
+    function floating(depth, base, draw, at) {
       afloat.push(function () {
         layer(depth, function () {
-          ctx.save();
-          ctx.translate(0, 2 * Y(base));
-          ctx.scale(1, -1);
+          pin.hot = true;
+          if (at) {
+            pin.x = shift + at[0] * s;
+            pin.y = at[1] * s;
+          }
+          pen.save();
+          pen.translate(0, 2 * Y(base));
+          pen.scale(1, -1);
           dim = 0.4;
           draw();
           dim = 1;
-          ctx.restore();
+          pen.restore();
           draw();
+          pin.hot = false;
+          pin.y = 0;
         });
       });
     }
@@ -628,12 +713,19 @@
       }
       crane.p += (tp - crane.p) * 0.12;
       crane.drop += (td - crane.drop) * 0.12;
-      var tx = xc - 32 + crane.p * 44;
+      var tx = snap(xc - 32 + crane.p * 44);
+      pin.hot = true;
+      pin.x = shift + tx * s;
+      pin.y = Math.round(crane.drop * s);
       rect(tx - 2, top - 1, 4, 2, light * 0.7, edge);
-      line(tx - 1, top + 1, tx - 1, top + crane.drop, 0.15, light * 0.6);
-      line(tx + 1, top + 1, tx + 1, top + crane.drop, 0.15, light * 0.6);
-      rect(tx - 3.5, top + crane.drop, 7, 0.8, light * 0.6);
-      if (carry) rect(tx - 3.1, top + crane.drop + 0.8, 6.2, 2.8, light * (0.3 + 0.4 * hash(i, 5)), edge);
+      var drop = snap(crane.drop);
+      line(tx - 1, top + 1, tx - 1, top + drop, 0.15, light * 0.6);
+      line(tx + 1, top + 1, tx + 1, top + drop, 0.15, light * 0.6);
+      rect(tx - 3.5, top + drop, 7, 0.8, light * 0.6);
+      if (carry) rect(tx - 3.1, top + snap(crane.drop) + 0.8, 6.2, 2.8, light * (0.3 + 0.4 * hash(i, 5)), edge);
+      pin.hot = false;
+      pin.x = shift;
+      pin.y = 0;
     }
 
     function hall(c) {
@@ -646,19 +738,19 @@
       }
       rect(c - 16, WL - 36, 32, 34, brick, edge);
       rect(c - 10, WL - 26, 20, 16, glass);
-      ctx.fillStyle = tone(glass);
-      ctx.beginPath();
-      ctx.arc(X(c), Y(WL - 26), 10 * s, Math.PI, 0);
-      ctx.fill();
+      pen.fillStyle = tone(glass);
+      pen.beginPath();
+      pen.arc(X(c), Y(WL - 26), 10 * s, Math.PI, 0);
+      pen.fill();
       for (var m = -5; m <= 5; m += 5) line(c + m, WL - 26 - (m ? 8.6 : 10), c + m, WL - 10, 0.3, brick);
       line(c - 10, WL - 18, c + 10, WL - 18, 0.3, brick);
-      ctx.fillStyle = tone(light * 0.55);
-      ctx.strokeStyle = tone(edge);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(X(c), Y(WL - 36), 12 * s, 9 * s, 0, Math.PI, 0);
-      ctx.fill();
-      ctx.stroke();
+      pen.fillStyle = tone(light * 0.55);
+      pen.strokeStyle = tone(edge);
+      pen.lineWidth = 1;
+      pen.beginPath();
+      pen.ellipse(X(c), Y(WL - 36), 12 * s, 9 * s, 0, Math.PI, 0);
+      pen.fill();
+      pen.stroke();
       rect(c - 1.5, WL - 48, 3, 3, light * 0.6, edge);
       spire(c, WL - 48, 1.8, 4, light * 0.55);
       rect(c - 46, WL - 27, 6, 25, brick, edge);
@@ -711,17 +803,17 @@
       layer(0.45, function () {
         // The Wasserschloss stands where two canals fork, so the row parts behind it.
         var front = -ox * w * 0.08 * 0.7, gap = W * 0.5 + (front - shift) / s;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, X(gap - 20), h);
-        ctx.rect(X(gap + 20), 0, w, h);
-        ctx.clip();
+        pen.save();
+        pen.beginPath();
+        pen.rect(0, 0, X(gap - 20), h);
+        pen.rect(X(gap + 20), 0, w, h);
+        pen.clip();
         for (var x = -40, i = 0; x < W + 40; i++) {
           var bw = 42 + hash(i, 1) * 26;
           warehouse(x, WL - 3, bw, 34 + hash(i, 2) * 10, i + 1);
           x += bw + 5;
         }
-        ctx.restore();
+        pen.restore();
         warehouse(gap - 16, WL - 3, 32, 22, 99);
         rect(-60, WL - 3, W + 120, 3, light * 0.16, edge);
       });
@@ -732,7 +824,8 @@
           dot(lx, WL - 9.5, 0.8, night ? 1 : light * 0.6);
         }
       });
-      floating(0.8, WL + 7, function () { barkasse(((t * 6) % (W + 80)) - 40, WL + 7); });
+      var tour = snap(((t * 6) % (W + 80)) - 40);
+      floating(0.8, WL + 7, function () { barkasse(tour, WL + 7); }, [tour, 0]);
     }
 
     function harbour() {
@@ -786,10 +879,10 @@
 
     function swan(x, base, dir) {
       var v = night ? 0.8 : 0.97;
-      ctx.fillStyle = tone(v);
-      ctx.beginPath();
-      ctx.ellipse(X(x), Y(base - 1.1), 2.6 * s, 1.15 * s, 0, 0, Math.PI * 2);
-      ctx.fill();
+      pen.fillStyle = tone(v);
+      pen.beginPath();
+      pen.ellipse(X(x), Y(base - 1.1), 2.6 * s, 1.15 * s, 0, 0, Math.PI * 2);
+      pen.fill();
       line(x + dir * 1.8, base - 1.6, x + dir * 2.1, base - 5, 0.4, v);
       dot(x + dir * 2.7, base - 5.1, 0.55, v);
     }
@@ -846,13 +939,13 @@
         rect(pv - 14, WL - 7.3, 28, 5.3, light * 0.55, edge);
         for (var k = 0; k < 9; k++) rect(pv - 13 + k * 3, WL - 6.6, 2.2, 3.6, night ? 0.9 : light * 0.2);
       });
-      floating(0.3, WL + 3, function () {
-        sailboat(((t * 1.5) % (W + 40)) - 20, WL + 3);
-        sailboat(W + 20 - ((t * 1.1 + W * 0.4) % (W + 40)), WL + 4);
-      });
+      var sail1 = snap(((t * 1.5) % (W + 40)) - 20), sail2 = snap(W + 20 - ((t * 1.1 + W * 0.4) % (W + 40)));
+      floating(0.3, WL + 3, function () { sailboat(sail1, WL + 3); }, [sail1, 0]);
+      floating(0.3, WL + 4, function () { sailboat(sail2, WL + 4); }, [sail2, 0]);
       if (advent()) floating(0.6, WL + 9, function () { alstertanne(W * 0.64, WL + 9); });
       else if (fountainSeason()) floating(0.6, WL + 9, function () { fountain(W * 0.64, WL + 9); });
-      floating(0.7, WL + 16, function () { dampfer(((t * 4) % (W + 90)) - 45, WL + 16); });
+      var steamer = snap(((t * 4) % (W + 90)) - 45);
+      floating(0.7, WL + 16, function () { dampfer(steamer, WL + 16); }, [steamer, 0]);
 
       // The swans come over when the pointer is on the water, as if being fed.
       while (swans.length < 5) swans.push({ x: W * (0.15 + Math.random() * 0.7), y: WL + 10 + Math.random() * 18, dir: 1 });
@@ -868,7 +961,8 @@
           if (Math.abs(dx) > 0.5) sw.dir = dx > 0 ? 1 : -1;
         }
         var bob = Math.sin(t * 1.4 + i) * 0.2;
-        floating(0.8, sw.y + bob, function () { swan(sw.x, sw.y + bob, sw.dir); });
+        var sx = snap(sw.x), sy = snap(sw.y + bob);
+        floating(0.8, sy, function () { swan(sx, sy, sw.dir); }, [sx, sy]);
       });
     }
 
@@ -912,6 +1006,8 @@
       }
     }
     ctx.putImageData(frame, 0, 0);
+    mctx.fillStyle = 'rgb(0,8,8)';
+    mctx.fillRect(0, wl, w, h - wl);
     afloat.forEach(function (draw) { draw(); });
 
     // ---- gulls (they scatter from the pointer) and winter snow ----
@@ -938,16 +1034,22 @@
       if (g.x < -10) g.x = W + 10;
       if (g.x > W + 10) g.x = -10;
       var f = Math.sin(t * 9 + i * 1.7), gv = night ? 0.6 : 1;
-      line(g.x - 3, g.y - 1.2 * f, g.x, g.y, 0.35, gv);
-      line(g.x, g.y, g.x + 3, g.y - 1.2 * f, 0.35, gv);
+      var gx = snap(g.x), gy = snap(g.y);
+      pin.hot = true;
+      pin.x = gx * s;
+      pin.y = gy * s;
+      line(gx - 3, gy - 1.2 * f, gx, gy, 0.35, gv);
+      line(gx, gy, gx + 3, gy - 1.2 * f, 0.35, gv);
     });
+    pin.hot = false;
+    pin.x = pin.y = 0;
 
     // Weather by season: snow, blossom, nothing, falling leaves.
     var weather = { winter: [70, 8, 2, 1, 1], spring: [22, 3, 4, 1, 0.9], autumn: [28, 5, 6, 2, light * 0.7 + 0.1] }[season()];
     if (weather) {
       flakes.length = Math.min(flakes.length, weather[0]);
       while (flakes.length < weather[0]) flakes.push({ x: Math.random() * W, y: Math.random() * 100 });
-      ctx.fillStyle = rgb(weather[4]);
+      pen.fillStyle = rgb(weather[4]);
       flakes.forEach(function (fl, i) {
         fl.y += weather[1] * dt;
         fl.x += Math.sin(t + i) * weather[2] * dt;
@@ -955,11 +1057,14 @@
           fl.y = 0;
           fl.x = Math.random() * W;
         }
-        ctx.fillRect(Math.round(X(fl.x) - ox * w * 0.1), Math.round(Y(fl.y)), weather[3], 1);
+        pen.fillRect(Math.round(X(fl.x) - ox * w * 0.1), Math.round(Y(fl.y)), weather[3], 1);
       });
     }
 
     // Read back; fade the bottom into the page colour so the banner has no edge.
+    pin.hot = false;
+    pin.x = pin.y = 0;
+    sceneMask = { data: mctx.getImageData(0, 0, w, h).data, pins: pins };
     var data = ctx.getImageData(0, 0, w, h).data, lum = new Float32Array(w * h);
     var page = root.classList.contains('light') ? 1 : 0;
     for (var li = 0; li < lum.length; li++) {
@@ -996,7 +1101,7 @@
       : sky(w, h, clock / 40, ox, oy);
     var c = colours();
     // Hamburg views are pictures: bright stays light in both themes.
-    if (picture) paint(banner, dither(lum, w, h), w, h, c.light, c.dark);
+    if (picture) paint(banner, dither(lum, w, h, sceneMask), w, h, c.light, c.dark);
     else paint(banner, dither(lum, w, h), w, h, c.ink, c.bg);
   }
 
@@ -1212,6 +1317,8 @@
     ['night', 'Night']
   ];
   var ALGOS = [
+    ['obra', 'Obra Dinn (blue noise + Bayer)'],
+    ['blue', 'Blue noise'],
     ['bayer8', 'Bayer 8×8'],
     ['bayer4', 'Bayer 4×4'],
     ['atkinson', 'Atkinson'],
