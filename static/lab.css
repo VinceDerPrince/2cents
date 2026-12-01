@@ -72,6 +72,8 @@
 
 #lab-sky.tall { height: 20rem; }
 
+#lab-sky.link { cursor: pointer; }
+
 #lab-sky.home { height: 20rem; }
 
 .lab-foot {

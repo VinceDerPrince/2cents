@@ -23,7 +23,7 @@
   function load() {
     try {
       var saved = Object.assign({}, defaults, JSON.parse(localStorage.getItem('lab')));
-      if (['section', 'almond', 'coffee', 'pen', 'cocotte', 'pan', 'sky', 'pond', 'globe'].indexOf(saved.scene) < 0) saved.scene = defaults.scene;
+      if (['section', 'almond', 'coffee', 'pen', 'rail', 'sky', 'pond', 'globe'].indexOf(saved.scene) < 0) saved.scene = defaults.scene;
       return saved;
     } catch (e) {
       return Object.assign({}, defaults);
@@ -384,8 +384,8 @@
   // ---- pictures: one per section, standing on the page with no background ----
   // Each returns lum plus alpha; uncovered pixels stay transparent.
 
-  var PICTURES = { '': 'almond', work: 'coffee', text: 'pen', food: 'cocotte' };
-  var SCENE_OF = { almond: almondScene, coffee: coffeeScene, pen: penScene, cocotte: cocotteScene, pan: panScene };
+  var PICTURES = { '': 'almond', work: 'coffee', text: 'pen', food: 'rail' };
+  var SCENE_OF = { almond: almondScene, coffee: coffeeScene, pen: penScene, rail: railScene };
 
   function pictureView() {
     if (state.scene !== 'section') return state.scene;
@@ -537,6 +537,7 @@
     return {
       pen: pen,
       pin: pin,
+      ctx: ctx,
       line: function (x1, y1, x2, y2, width, v) {
         pen.strokeStyle = rgb(v);
         pen.lineWidth = Math.max(0.8, width * s);
@@ -825,394 +826,185 @@
     return kit.read();
   }
 
-  // ---- the kitchen (Food): orthographic, from the front and above ----
+  // ---- ticket rail (Food): every recipe is an order ticket clipped to a steel
+  // rail. They slide in on load, swing when the pointer brushes past, lift
+  // when pointed at, and open the recipe when clicked. Titles are read from
+  // the page: on the section index, its post list; on a recipe, its heading.
+  // "Dish | a, b, c" becomes the dish and its lines. ----
 
-  function ortho(CX, CY, S, el) {
-    var ce = Math.cos(el), se = Math.sin(el);
-    function P(x, y, z) { return [CX + x * S, CY - y * ce * S + z * se * S]; }
-    return {
-      P: P,
-      cam: [0, ce, se],
-      ring: function (cx, y, cz, r, n) {
-        var pts = [];
-        for (var i = 0; i < (n || 24); i++) {
-          var th = (i / (n || 24)) * Math.PI * 2;
-          pts.push(P(cx + r * Math.cos(th), y, cz + r * Math.sin(th)));
+  var rail = null;
+
+  function railOrders() {
+    var links = document.querySelectorAll('main .posts a'), orders = [];
+    links.forEach(function (a) {
+      var title = '';
+      a.childNodes.forEach(function (n) { if (n.nodeType === 3) title += n.textContent; });
+      var date = a.parentNode.querySelector('time');
+      orders.push({ title: title.replace(/\s*\(draft\)\s*$/, '').trim(), href: a.getAttribute('href'), date: date ? date.textContent : '' });
+    });
+    if (!orders.length) {
+      var h1 = document.querySelector('main h1');
+      if (h1 && location.pathname.split('/').filter(Boolean).length > 1) orders.push({ title: h1.textContent.trim(), href: null, date: '' });
+    }
+    return orders;
+  }
+
+  // The ticket itself, painted once per size: paper, ink, a torn bottom edge.
+  function paintTicket(order, n, tw, th) {
+    var c = document.createElement('canvas'), g = c.getContext('2d'), u = th / 100;
+    c.width = Math.ceil(tw);
+    c.height = Math.ceil(th);
+    g.fillStyle = rgb(1);
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = rgb(0.04);
+    g.strokeStyle = rgb(0.04);
+    var pad = 4 * u, y = 14 * u, font = 'Helvetica Neue, Helvetica, Arial, sans-serif';
+    g.font = 'bold ' + Math.round(6 * u) + 'px ' + font;
+    g.textBaseline = 'alphabetic';
+    g.fillText('#' + (n < 9 ? '0' : '') + (n + 1), pad, y);
+    g.font = Math.round(5 * u) + 'px ' + font;
+    var stamp = order ? order.date : '';
+    g.fillText(stamp, tw - pad - g.measureText(stamp).width, y);
+    g.lineWidth = Math.max(1, 0.6 * u);
+    g.setLineDash([2 * u, 1.5 * u]);
+    g.beginPath();
+    g.moveTo(pad, y + 4 * u);
+    g.lineTo(tw - pad, y + 4 * u);
+    g.stroke();
+    g.setLineDash([]);
+    y += 13 * u;
+    function wrap(text, size, bold, prefix) {
+      g.font = (bold ? 'bold ' : '') + Math.round(size * u) + 'px ' + font;
+      var words = text.split(/\s+/), lineText = prefix || '';
+      words.forEach(function (word) {
+        var next = lineText ? lineText + ' ' + word : word;
+        if (g.measureText(next).width > tw - pad * 2 && lineText) {
+          g.fillText(lineText, pad, y);
+          y += size * 1.25 * u;
+          lineText = '  ' + word;
+        } else {
+          lineText = next;
         }
-        return pts;
-      },
-      // Screen (u) back onto the horizontal plane at height y.
-      plane: function (u, v, y) { return [(u - CX) / S, (v - CY + y * ce * S) / (se * S)]; }
-    };
-  }
-
-  function hull(pts) {
-    pts = pts.slice().sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
-    function cross(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
-    var lower = [], upper = [];
-    pts.forEach(function (p) {
-      while (lower.length > 1 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
-      lower.push(p);
-    });
-    pts.slice().reverse().forEach(function (p) {
-      while (upper.length > 1 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
-      upper.push(p);
-    });
-    return lower.slice(0, -1).concat(upper.slice(0, -1));
-  }
-
-  // Steam: soft wisps drawn translucent, so the coverage itself is dithered.
-  function steamWisps(kit, O, t, bases, rise, strength, tone) {
-    var pen = kit.pen;
-    kit.pin.hot = false;
-    kit.pin.x = kit.pin.y = 0;
-    pen.globalAlpha = Math.min(0.5, strength);
-    pen.lineCap = 'round';
-    bases.forEach(function (b, k) {
-      for (var j = 1; j < 16; j++) {
-        var f0 = (j - 1) / 15, f1 = j / 15;
-        var a = O.P(b[0] + Math.sin(f0 * 7 - t * 1.4 + k * 2) * 2.5 * (0.3 + f0 * 2), b[1] + f0 * rise, b[2]);
-        var c = O.P(b[0] + Math.sin(f1 * 7 - t * 1.4 + k * 2) * 2.5 * (0.3 + f1 * 2), b[1] + f1 * rise, b[2]);
-        kit.line(a[0], a[1], c[0], c[1], 1.5 + f1 * 3.5, tone);
+      });
+      if (lineText) {
+        g.fillText(lineText, pad, y);
+        y += size * 1.25 * u;
       }
-    });
-    pen.globalAlpha = 1;
-    pen.lineCap = 'butt';
+    }
+    if (order) {
+      var parts = order.title.split('|'), dish = parts[0].trim(), lines = parts[1] ? parts[1].split(',') : [];
+      wrap('1x ' + dish.toUpperCase(), 7, true);
+      y += 3 * u;
+      lines.forEach(function (l) { if (y < 92 * u) wrap(l.trim(), 6.5, false, '–'); });
+    } else {
+      // A blank order: scribbled lines that are not meant to be read.
+      for (var r = 0; r < 6; r++) {
+        var len = (0.35 + hash(n, r) * 0.55) * (tw - pad * 2);
+        g.lineWidth = Math.max(1, 1.2 * u);
+        g.beginPath();
+        for (var x = 0; x < len; x += 1.5 * u) g.lineTo(pad + x, y - 2 * u + Math.sin(x / u + r * 3 + n) * 1.2 * u);
+        g.stroke();
+        y += 8 * u;
+      }
+    }
+    return c;
   }
 
-  // ---- Staub cocotte: a stew that comes to the boil when left alone. Circle
-  // the pointer over the pot to stir: the stew swirls, the chunks go round,
-  // and the boil calms. Leave it and the bubbles grow until it spits. ----
-
-  var stew = null;
-
-  function freshStew() {
-    var bits = [], seed = 11;
-    function rnd() {
-      seed = (seed * 16807) % 2147483647;
-      return seed / 2147483647;
-    }
-    for (var i = 0; i < 30; i++) {
-      bits.push({ kind: i % 3, r: 0.12 + Math.sqrt(rnd()) * 0.74, th: rnd() * 6.28, spin: rnd() * 6.28, bob: rnd() * 6.28, size: 0.8 + rnd() * 0.45 });
-    }
-    return { bits: bits, swirl: 0.15, boil: 0.35, streak: 0, bubbles: [], specks: [], last: null, spoon: [0.5, 2.4] };
-  }
-
-  function cocotteScene(w, h, t) {
-    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
+  function railScene(w, h, t) {
+    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, ctx = kit.ctx, line = kit.line, dot = kit.dot, poly = kit.poly;
     var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still;
     var PAGE = root.classList.contains('light') ? 1 : 0, EDGE = PAGE ? 0.02 : 0.75;
-    if (!stew) stew = freshStew();
-    var K = stew, R = 30, H = 22, RI = 28, SURF = H - 4.5;
-    var O = ortho(W / 2, 76, 1.5, 0.62), P = O.P;
+    var TW = 40, TH = 80, GAP = 44, RAIL = 12;
 
-    // Stirring: how fast the pointer goes round the pot's centre, on the stew.
-    var stir = 0;
-    if (react && local) {
-      var q = O.plane(local.x / s, local.y / s, SURF), r = Math.hypot(q[0], q[1]) / RI, a = Math.atan2(q[1], q[0]);
-      if (r < 1.15) {
-        K.spoon = [Math.min(0.8, r), a];
-        if (K.last !== null && r > 0.15 && dt > 0) stir = ((((a - K.last + 3 * Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI) / dt;
-        K.last = a;
-      } else {
-        K.last = null;
+    if (!rail || rail.s !== s) {
+      var orders = railOrders(), tickets = [];
+      // Blank orders fill the rail out to four, so it never looks bare.
+      for (var i = 0; i < Math.max(4, orders.length); i++) {
+        tickets.push({ order: orders[i] || null, art: paintTicket(orders[i] || null, i, TW * s, TH * s), sw: 0, vs: 0, tw: 0, vt: 0, fw: 0, vf: 0, landed: false });
       }
-    } else {
-      K.last = null;
+      rail = { s: s, tickets: tickets, born: rail ? rail.born : performance.now(), hover: -1 };
     }
-    stir = Math.max(-12, Math.min(12, stir));
-    var stirring = Math.abs(stir) > 0.5;
-    K.swirl += ((stirring ? stir * 0.5 : 0) - K.swirl) * (1 - Math.pow(stirring ? 0.05 : 0.6, dt));
-    K.boil = Math.max(0, Math.min(1, K.boil + (stirring ? -Math.abs(stir) * 0.04 : 0.05) * dt));
-    K.streak += K.swirl * 0.7 * dt;
-    var boil = K.boil;
+    var age = still ? Infinity : (performance.now() - rail.born) / 1000;
+    var n = rail.tickets.length, span = (n - 1) * GAP, x0 = W / 2 - span / 2;
+    var p = react && local ? { x: local.x / s, y: local.y / s } : null;
+    var pv = rail.lastP && p && dt > 0 ? [(p.x - rail.lastP.x) / dt, (p.y - rail.lastP.y) / dt] : [0, 0];
+    rail.lastP = p;
+    rail.hover = -1;
 
-    K.bits.forEach(function (b) {
-      var om = K.swirl * (0.5 + 0.5 * (1 - b.r));
-      b.th += om * dt;
-      b.spin += om * 0.6 * dt;
-    });
-    for (var due = (0.6 + boil * boil * 18) * dt + Math.random(); due >= 1; due--) {
-      K.bubbles.push({ r: Math.sqrt(Math.random()) * 0.9, th: Math.random() * 6.28, age: 0, life: 0.5 + Math.random() * 0.8, size: (0.6 + boil * 2.4) * (0.6 + Math.random() * 0.6) });
-    }
-    K.bubbles = K.bubbles.filter(function (b) {
-      b.age += dt;
-      b.th += K.swirl * 0.7 * dt;
-      if (b.age < b.life) return true;
-      // A big bubble bursting throws specks of stew.
-      for (var n = boil > 0.6 ? 2 + Math.floor(Math.random() * 3) : 0; n > 0; n--) {
-        var x = b.r * RI * Math.cos(b.th), z = b.r * RI * Math.sin(b.th);
-        K.specks.push({ p: [x, SURF, z], v: [(Math.random() - 0.5) * 12, 14 + Math.random() * 26 * boil, (Math.random() - 0.5) * 12] });
+    rail.tickets.forEach(function (tk, i) {
+      // Sliding in along the rail, one after another; the stop sets it swinging.
+      var k = Math.max(0, Math.min(1, (age - i * 0.22) / 0.8)), ease = 1 - Math.pow(1 - k, 3);
+      tk.x = x0 + i * GAP + (1 - ease) * (W - x0 + 20);
+      if (k === 1 && !tk.landed) {
+        tk.landed = true;
+        tk.vs += 1.6;
       }
-      return false;
+      var over = p && Math.abs(p.x - tk.x) < TW / 2 && p.y > RAIL && p.y < RAIL + TH;
+      if (over) {
+        if (tk.order && tk.order.href) rail.hover = i;
+        // Brushing past: sideways pushes the swing and twists it, up and down tilts it.
+        tk.vs -= pv[0] * 0.0015;
+        tk.vt += pv[0] * 0.0012;
+        tk.vf += pv[1] * 0.0012;
+      }
+      var lifted = rail.hover === i ? 1 : 0;
+      tk.lift = (tk.lift || 0) + (lifted - (tk.lift || 0)) * (1 - Math.pow(0.001, dt));
+      tk.vs += (-10 * tk.sw - 1.8 * tk.vs) * dt;
+      tk.vt += (-14 * tk.tw - 2.4 * tk.vt) * dt;
+      tk.vf += (-12 * (tk.fw + tk.lift * 0.35) - 2.4 * tk.vf) * dt;
+      tk.sw = Math.max(-0.6, Math.min(0.6, tk.sw + tk.vs * dt));
+      tk.tw = Math.max(-1.1, Math.min(1.1, tk.tw + tk.vt * dt));
+      tk.fw = Math.max(-0.8, Math.min(0.8, tk.fw + tk.vf * dt));
     });
-    K.specks = K.specks.filter(function (sp) {
-      sp.v[1] -= 90 * dt;
-      sp.p = vadd(sp.p, vmul(sp.v, dt));
-      return sp.p[1] > SURF - 1;
-    }).slice(-60);
+    banner.classList.toggle('link', rail.hover >= 0);
 
-    // ---- the pot: black enamel, loop handles, a bright rim ----
-    pin.hot = false;
-    [-1, 1].forEach(function (side) {
-      var loop = O.ring(side * (R + 2.5), H - 4, 0, 4, 14);
-      for (var i = 0; i < loop.length; i++) {
-        var p0 = loop[i], p1 = loop[(i + 1) % loop.length];
-        line(p0[0], p0[1], p1[0], p1[1], 2.2, EDGE);
-        line(p0[0], p0[1], p1[0], p1[1], 1.4, 0.12);
-      }
-    });
-    var left = P(-R, 0, 0), right = P(R, 0, 0);
-    kit.shade(hull(O.ring(0, 0, 0, R).concat(O.ring(0, H, 0, R))), left, right,
-      [[0, 0.03], [0.2, 0.34], [0.36, 0.1], [0.85, 0.04], [1, 0.12]], EDGE);
-    poly(O.ring(0, H, 0, R), 0.2, EDGE);
-    poly(O.ring(0, H, 0, RI), 0.05);
-    var front = O.ring(0, H, 0, R, 32);
-    for (var f = 0; f < 16; f++) line(front[f][0], front[f][1], front[f + 1][0], front[f + 1][1], 0.5, 0.92);
-
-    // ---- the stew, seen through the rim ----
-    var opening = O.ring(0, H, 0, RI);
-    pen.save();
-    pen.beginPath();
-    pen.moveTo(opening[0][0] * s, opening[0][1] * s);
-    for (var o = 1; o < opening.length; o++) pen.lineTo(opening[o][0] * s, opening[o][1] * s);
-    pen.closePath();
-    pen.clip();
-    poly(O.ring(0, SURF, 0, RI), 0.46);
-    // Streaks of fat on the sauce, carried round by the swirl.
-    for (var k = 0; k < 6; k++) {
-      var rr = RI * (0.22 + 0.12 * k), a0 = K.streak * (1 + 0.4 * (1 - rr / RI)) + k * 1.9, prev = null;
-      for (var j = 0; j <= 6; j++) {
-        var sp = P(rr * Math.cos(a0 + j * 0.14), SURF, rr * Math.sin(a0 + j * 0.14));
-        if (prev) line(prev[0], prev[1], sp[0], sp[1], 0.5, 0.7);
-        prev = sp;
-      }
-    }
-    var items = [];
-    K.bits.forEach(function (b) { items.push({ z: b.r * Math.sin(b.th), bit: b }); });
-    K.bubbles.forEach(function (b) { items.push({ z: b.r * Math.sin(b.th), bubble: b }); });
-    items.sort(function (a, b) { return a.z - b.z; });
-    items.forEach(function (it) {
-      var b = it.bit || it.bubble, x = b.r * RI * Math.cos(b.th), z = b.r * RI * Math.sin(b.th);
-      if (it.bubble) {
-        var g = b.age / b.life, br = b.size * (0.4 + 0.6 * g);
-        pin.hot = false;
-        if (g < 0.88) poly(O.ring(x, SURF, z, br, 10), 0.36, 0.82, 0.25);
-        else dot(P(x, SURF, z)[0], P(x, SURF, z)[1], br * 0.5, 0.8);
-        return;
-      }
-      var y = SURF + Math.sin(t * 2 + b.bob) * 0.3 * (0.3 + boil), c = P(x, y, z), sz = 2.8 * b.size;
+    // ---- tickets: swing (in the screen plane), twist (about their own
+    // vertical), tilt (about the rail); each paper is shaded by how it faces ----
+    rail.tickets.forEach(function (tk, i) {
+      var cs = Math.cos(tk.sw), sn = Math.sin(tk.sw), cw = Math.cos(tk.tw), cf = Math.cos(tk.fw);
+      var a = cs * cw, b = sn * cw, c = -sn * cf, d = cs * cf;
+      var hx = tk.x * s, hy = (RAIL - 2 - tk.lift * 2) * s, tw = TW * s, th = TH * s;
       pin.hot = true;
-      pin.x = Math.round(c[0] * s);
-      pin.y = Math.round(c[1] * s);
-      if (b.kind === 0) {
-        // Potato: a pale cube, top face up.
-        var pts = [];
-        for (var e = 0; e < 4; e++) {
-          var an = b.spin + (e * Math.PI) / 2;
-          pts.push(P(x + Math.cos(an) * sz * 1.2, y, z + Math.sin(an) * sz * 1.2));
-        }
-        poly(pts, 0.88, 0.2);
-      } else if (b.kind === 1) {
-        // Carrot: a round with a pale core.
-        poly(O.ring(x, y, z, sz * 0.9, 10), 0.58, 0.15);
-        dot(c[0], c[1], sz * 0.3, 0.8);
-      } else {
-        // Beef: dark and irregular.
-        var m = [];
-        for (var e2 = 0; e2 < 6; e2++) {
-          var an2 = b.spin + (e2 * Math.PI) / 3, rad = sz * (0.9 + 0.4 * hash(e2, Math.floor(b.bob * 100)));
-          m.push(P(x + Math.cos(an2) * rad, y, z + Math.sin(an2) * rad));
-        }
-        poly(m, 0.13, PAGE ? 0.02 : 0.55);
-      }
-    });
-    pen.restore();
-
-    // Specks thrown out of a hard boil.
-    pin.hot = true;
-    K.specks.forEach(function (sp) {
-      var c = P(sp.p[0], sp.p[1], sp.p[2]);
-      pin.x = Math.round(c[0] * s);
-      pin.y = Math.round(c[1] * s);
-      dot(c[0], c[1], 0.45, 0.6);
+      pin.x = Math.round(hx);
+      pin.y = 0;
+      pen.setTransform(a, b, c, d, hx - (a * tw) / 2, hy - (b * tw) / 2);
+      pen.beginPath();
+      pen.moveTo(0, 0);
+      pen.lineTo(tw, 0);
+      for (var z = 0; z <= 8; z++) pen.lineTo(tw - (z * tw) / 8, th - (z % 2 ? 0 : 3 * s));
+      pen.closePath();
+      pen.fillStyle = rgb(1);
+      pen.fill();
+      ctx.save();
+      ctx.clip();
+      ctx.drawImage(tk.art, 0, 0);
+      var shade = 0.3 * (1 - Math.cos(tk.tw) * cf);
+      ctx.globalAlpha = Math.min(0.6, shade);
+      ctx.fillStyle = rgb(0);
+      ctx.fillRect(0, 0, tw, th);
+      ctx.restore();
+      pen.strokeStyle = rgb(EDGE);
+      pen.lineWidth = 1;
+      pen.stroke();
+      pen.setTransform(1, 0, 0, 1, 0, 0);
     });
 
-    // ---- the wooden spoon: in the stew where the pointer is, leaning out ----
-    var sr = K.spoon[0] * RI, B = [sr * Math.cos(K.spoon[1]), SURF, sr * Math.sin(K.spoon[1])];
-    var T = vadd(B, [14 + K.swirl * 0.8, 40, -12]), pb = P(B[0], B[1], B[2]), pt = P(T[0], T[1], T[2]);
-    pin.hot = true;
-    pin.x = Math.round(pb[0] * s);
-    pin.y = Math.round(pb[1] * s);
-    poly(O.ring(B[0], SURF, B[2], 2.6, 12), 0.3, 0.7, 0.3);
-    line(pb[0], pb[1], pt[0], pt[1], 2.8, EDGE);
-    line(pb[0], pb[1], pt[0], pt[1], 2, 0.62);
-    line(pb[0] - 0.5, pb[1], pt[0] - 0.5, pt[1], 0.5, 0.92);
-    dot(pt[0], pt[1], 1.4, 0.62);
-
-    steamWisps(kit, O, t, [[-8, SURF, -6], [6, SURF, 2], [-1, SURF, -12]].slice(0, 1 + Math.round(boil * 2)),
-      22 + boil * 18, 0.08 + boil * 0.22, PAGE ? 0.35 : 0.95);
+    // ---- the rail: brushed steel on brackets, a ball holding each ticket ----
     pin.hot = false;
-    pin.x = pin.y = 0;
-    return kit.read();
-  }
-
-  // ---- cast-iron pan: Bratkartoffeln with onion and bacon, sizzling. Flick
-  // the pointer upwards to toss them: they fly, turn over, and land browned
-  // side up. Left alone, it tosses now and then by itself. ----
-
-  var skillet = null;
-
-  function freshSkillet() {
-    var bits = [], seed = 5;
-    function rnd() {
-      seed = (seed * 16807) % 2147483647;
-      return seed / 2147483647;
-    }
-    for (var i = 0; i < 34; i++) {
-      var r = Math.sqrt(rnd()) * 0.8 * 29, th = rnd() * 6.28;
-      bits.push({
-        kind: i < 22 ? 0 : i < 28 ? 1 : 2,
-        p: [r * Math.cos(th), 0, r * Math.sin(th)], v: [0, 0, 0],
-        flip: rnd() < 0.5 ? 0 : Math.PI, spinV: 0, turn: rnd() * 6.28, flying: false, size: 0.85 + rnd() * 0.3
-      });
-    }
-    return { bits: bits, jerk: 0, cool: 0, idle: 0, auto: 0, specks: [], last: null };
-  }
-
-  function panScene(w, h, t) {
-    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
-    var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still;
-    var PAGE = root.classList.contains('light') ? 1 : 0, EDGE = PAGE ? 0.02 : 0.75;
-    if (!skillet) skillet = freshSkillet();
-    var K = skillet, RP = 30, G = 180;
-    // Tossing jerks the whole pan up for a moment.
-    var lift = Math.sin(Math.max(0, K.jerk) * Math.PI) * 4;
-    var O = ortho(W / 2 + 14, 70 - lift, 1.5, 0.62), P = O.P;
-
-    function toss(strength) {
-      K.jerk = 1;
-      K.cool = 0.7;
-      K.bits.forEach(function (b) {
-        // Up high enough to see them turn; scattered, drawn back in only from the edge.
-        var vy = (55 + Math.random() * 25) * strength, T = (2 * vy) / G, pull = Math.hypot(b.p[0], b.p[2]) > 0.6 * RP ? 0.35 / T : 0;
-        b.v = [-b.p[0] * pull + (Math.random() - 0.5) * 16, vy, -b.p[2] * pull + (Math.random() - 0.5) * 16];
-        b.spinV = (Math.PI * (Math.random() < 0.7 ? 1 : 2) + (Math.random() - 0.5) * 0.5) / T;
-        b.flying = true;
-      });
-    }
-
-    // A flick: the pointer moving up fast, anywhere on the page.
-    var vy = 0;
-    if (react && K.last && dt > 0) vy = ((pointer.ty - K.last) * innerHeight) / dt;
-    if (react) K.last = pointer.ty;
-    if (Math.abs(vy) > 30) K.idle = 0;
-    else K.idle += dt;
-    K.cool -= dt;
-    K.jerk -= dt * 4;
-    if (vy < -1200 && K.cool <= 0) toss(Math.min(1.2, Math.max(0.6, -vy / 2500)));
-    if (K.idle > 3 || !react) {
-      K.auto += dt;
-      if (K.auto > 4.5) {
-        K.auto = 0;
-        toss(0.8);
-      }
-    } else {
-      K.auto = 0;
-    }
-
-    K.bits.forEach(function (b) {
-      if (!b.flying) return;
-      b.v[1] -= G * dt;
-      b.p = vadd(b.p, vmul(b.v, dt));
-      b.flip += b.spinV * dt;
-      if (b.p[1] <= 0 && b.v[1] < 0) {
-        b.p[1] = 0;
-        b.flip = Math.round(b.flip / Math.PI) * Math.PI;
-        b.flying = false;
-        var r = Math.hypot(b.p[0], b.p[2]);
-        if (r > 0.82 * RP) {
-          b.p[0] *= (0.82 * RP) / r;
-          b.p[2] *= (0.82 * RP) / r;
-        }
-      }
-    });
-    // Sizzle: fat spitting up from the pan.
-    for (var due = dt * 14 + Math.random(); due >= 1; due--) {
-      var sr = Math.sqrt(Math.random()) * RP * 0.9, sth = Math.random() * 6.28;
-      K.specks.push({ p: [sr * Math.cos(sth), 0.5, sr * Math.sin(sth)], v: [(Math.random() - 0.5) * 10, 10 + Math.random() * 14, (Math.random() - 0.5) * 10] });
-    }
-    K.specks = K.specks.filter(function (sp) {
-      sp.v[1] -= 70 * dt;
-      sp.p = vadd(sp.p, vmul(sp.v, dt));
-      return sp.p[1] > 0;
-    }).slice(-50);
-
-    // ---- the pan: cast iron, flared walls, a long handle with a hanging hole ----
-    pin.hot = false;
-    var hd = vnorm([-1, 0, 0.5]), h0 = vmul(hd, 32), h1 = vmul(hd, 74), hole = vmul(hd, 68);
-    var lug = O.ring(35, 4.5, -3, 3.5, 12);
-    poly(lug, 0.1, EDGE);
-    kit.shade(hull(O.ring(0, -1.5, 0, 30.5).concat(O.ring(0, 5.5, 0, 33))), P(-33, 0, 0), P(33, 0, 0),
-      [[0, 0.03], [0.22, 0.3], [0.38, 0.1], [1, 0.03]], EDGE);
-    var a0 = P(h0[0], 4, h0[2]), a1 = P(h1[0], 9, h1[2]);
-    line(a0[0], a0[1], a1[0], a1[1], 6, EDGE);
-    line(a0[0], a0[1], a1[0], a1[1], 5, 0.1);
-    line(a0[0], a0[1] - 1, a1[0], a1[1] - 1, 0.8, 0.42);
-    var ph = P(hole[0], 8.6, hole[2]);
-    dot(ph[0], ph[1], 1.3, PAGE);
-    poly(O.ring(0, 5.5, 0, 33), 0.22, EDGE);
-    poly(O.ring(0, 5.5, 0, 31.5), 0.07);
-    poly(O.ring(0, 0, 0, RP), 0.1);
-    for (var k = 0; k < 4; k++) {
-      var sa = 0.6 + k * 1.4, prev = null;
-      for (var j = 0; j <= 5; j++) {
-        var sp = P(RP * (0.3 + 0.12 * k) * Math.cos(sa + j * 0.12), 0, RP * (0.3 + 0.12 * k) * Math.sin(sa + j * 0.12));
-        if (prev) line(prev[0], prev[1], sp[0], sp[1], 0.4, 0.3);
-        prev = sp;
-      }
-    }
-
-    // ---- the food: low before high, back before front ----
-    K.bits.slice().sort(function (a, b) { return a.p[1] * 10 + a.p[2] - (b.p[1] * 10 + b.p[2]); }).forEach(function (b) {
-      var axis = [Math.cos(b.turn), 0, Math.sin(b.turn)], c0 = Math.cos(b.flip), s0 = Math.sin(b.flip);
-      // The face normal: up, turned over about the piece's own axis by `flip`.
-      var n = vadd(vmul([0, 1, 0], c0), vmul(vcross(axis, [0, 1, 0]), s0)), v = vcross(n, axis);
-      // Side A (along n) is raw, side B browned; whichever faces us shows.
-      var c = P(b.p[0], b.p[1] + 0.6, b.p[2]), browned = vdot(n, O.cam) <= 0;
+    pin.x = 0;
+    var rx0 = Math.min(x0, W * 0.12) - 18, rx1 = Math.max(x0 + span, W * 0.88) + 18;
+    poly([[rx0 - 3, RAIL - 9], [rx0 + 3, RAIL - 9], [rx0 + 3, RAIL + 2], [rx0 - 3, RAIL + 2]], 0.3, EDGE);
+    poly([[rx1 - 3, RAIL - 9], [rx1 + 3, RAIL - 9], [rx1 + 3, RAIL + 2], [rx1 - 3, RAIL + 2]], 0.3, EDGE);
+    kit.shade([[rx0, RAIL - 4], [rx1, RAIL - 4], [rx1, RAIL + 2], [rx0, RAIL + 2]], [0, RAIL - 4], [0, RAIL + 2],
+      [[0, 0.98], [0.3, 0.7], [0.65, 0.4], [1, 0.12]], EDGE);
+    line(rx0, RAIL + 1.6, rx1, RAIL + 1.6, 0.6, 0.05);
+    rail.tickets.forEach(function (tk) {
       pin.hot = true;
-      pin.x = Math.round(c[0] * s);
-      pin.y = Math.round(c[1] * s);
-      function pt(du, dv) { return P(b.p[0] + axis[0] * du + v[0] * dv, b.p[1] + 0.6 + axis[1] * du + v[1] * dv, b.p[2] + axis[2] * du + v[2] * dv); }
-      if (b.kind === 0) {
-        var r = 4.2 * b.size, disc = [];
-        for (var i = 0; i < 12; i++) disc.push(pt(r * Math.cos((i / 12) * 6.28), r * Math.sin((i / 12) * 6.28)));
-        poly(disc, browned ? 0.48 : 0.86, 0.12, 0.3);
-        if (browned) {
-          dot(pt(1.2, 0.8)[0], pt(1.2, 0.8)[1], 0.8, 0.15);
-          dot(pt(-1.4, -0.6)[0], pt(-1.4, -0.6)[1], 0.6, 0.2);
-        }
-      } else if (b.kind === 1) {
-        var o0 = pt(-3, 0.8), o1 = pt(0, -0.6), o2 = pt(3, 0.8);
-        line(o0[0], o0[1], o1[0], o1[1], 1.3, 0.15);
-        line(o1[0], o1[1], o2[0], o2[1], 1.3, 0.15);
-        line(o0[0], o0[1], o1[0], o1[1], 0.8, 0.95);
-        line(o1[0], o1[1], o2[0], o2[1], 0.8, 0.95);
-      } else {
-        poly([pt(-2.6, -1.2), pt(2.6, -1.2), pt(2.6, 1.2), pt(-2.6, 1.2)], 0.22, PAGE ? 0.02 : 0.6, 0.3);
-        var f0 = pt(-2.3, 0.2), f1 = pt(2.3, 0.2);
-        line(f0[0], f0[1], f1[0], f1[1], 0.5, 0.88);
-      }
+      pin.x = Math.round(tk.x * s);
+      dot(tk.x, RAIL + 0.5, 2.2, EDGE);
+      dot(tk.x, RAIL + 0.5, 1.7, 0.75);
+      dot(tk.x - 0.6, RAIL - 0.1, 0.6, 1);
     });
-
-    pin.hot = true;
-    K.specks.forEach(function (sp) {
-      var c = P(sp.p[0], sp.p[1], sp.p[2]);
-      pin.x = Math.round(c[0] * s);
-      pin.y = Math.round(c[1] * s);
-      dot(c[0], c[1], 0.4, 0.95);
-    });
-    steamWisps(kit, O, t, [[-10, 2, -4], [8, 2, -10]], 32, 0.18, PAGE ? 0.2 : 0.95);
     pin.hot = false;
     pin.x = pin.y = 0;
     return kit.read();
@@ -1436,7 +1228,8 @@
     document.body.classList.toggle('lab-foot', foot);
     var picture = !!SCENE_OF[view];
     banner.classList.toggle('picture', picture);
-    banner.classList.toggle('tall', view === 'coffee' || view === 'cocotte' || view === 'pan');
+    banner.classList.toggle('tall', view === 'coffee' || view === 'rail');
+    if (view !== 'rail') banner.classList.remove('link');
     var w = Math.ceil(banner.clientWidth / state.px);
     var h = Math.ceil(banner.clientHeight / state.px);
     var react = state.parallax && !still;
@@ -1549,6 +1342,12 @@
     wake();
   }, { passive: true });
 
+  // A ticket under the pointer opens its recipe.
+  document.addEventListener('click', function (event) {
+    if (event.target !== banner || !rail || rail.hover < 0) return;
+    location.href = rail.tickets[rail.hover].order.href;
+  });
+
   root.addEventListener('pointerleave', function () {
     lastPoint = null;
     local = null;
@@ -1646,8 +1445,7 @@
     ['almond', 'Almond Blossom (Van Gogh)'],
     ['coffee', 'Coffee'],
     ['pen', 'Fountain pen'],
-    ['cocotte', 'Cocotte'],
-    ['pan', 'Pan'],
+    ['rail', 'Ticket rail'],
     ['sky', 'Sea and sky'],
     ['pond', 'Pond'],
     ['globe', 'Globe']
