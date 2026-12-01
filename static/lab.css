@@ -72,6 +72,24 @@
 
 #lab-sky.home { height: 20rem; }
 
+.lab-foot {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 100vh;
+}
+
+.lab-foot .page {
+  width: 100%;
+  margin-bottom: 2rem;
+}
+
+#lab-sky.foot {
+  flex: none;
+  height: 18rem;
+  margin: auto -1.5rem -4rem;
+}
+
 .lab-sky #theme { background-color: var(--bg); }
 
 #lab-trail {
