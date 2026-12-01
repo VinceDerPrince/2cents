@@ -773,7 +773,8 @@
     var target = [0, 0.6, 0], el = 0.62, dist = 6;
     var eye = [0, target[1] + dist * Math.sin(el), dist * Math.cos(el)];
     var fwd = vnorm(vsub(target, eye)), right = vnorm(vcross(fwd, [0, 1, 0])), up = vcross(right, fwd);
-    var foc = h * 1.8, cx = w / 2, cy = h * 0.6;
+    // Steam top to saucer rim spans about 0.57 foc, plus room to tilt.
+    var foc = h * 1.35, cx = w / 2, cy = h * 0.47;
     var LIGHT = vnorm([-0.6, 0.8, 0.45]), lightCup = toCup(R, LIGHT);
     var eyeCup = toCup(R, eye);
 
@@ -916,6 +917,7 @@
     document.body.classList.toggle('lab-foot', foot);
     var picture = view === 'almond' || view === 'coffee';
     banner.classList.toggle('picture', picture);
+    banner.classList.toggle('cup', view === 'coffee');
     var w = Math.ceil(banner.clientWidth / state.px);
     var h = Math.ceil(banner.clientHeight / state.px);
     var react = state.parallax && !still;
