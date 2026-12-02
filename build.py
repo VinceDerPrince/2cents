@@ -25,6 +25,7 @@ ASSETS = ["style.css", "theme.js", "nav.js", "dither.js", "robots.txt"]
 SITE_NAME = "Vincent Elster"
 SECTIONS = [("work", "Work", "w"), ("text", "Text", "t"), ("food", "Food", "f")]
 DATED = {"text", "food"}
+LISTED = {"work"}
 
 THEME_SCRIPT = """
   if (localStorage.getItem('theme') === 'light') {
@@ -35,6 +36,9 @@ THEME_SCRIPT = """
 DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 TASK = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ?")
+AWARD = re.compile(r"<li>\(([^)]+)\)\s*(.*?)</li>", re.S)
+ANCHOR = re.compile(r"<a [^>]*>.*?</a>", re.S)
+YEARS = re.compile(r"\b(\d{4}) ?- ?(\d{4}|now|today)\b")
 
 md = markdown.Markdown(extensions=["extra", "sane_lists", "smarty"])
 
@@ -133,6 +137,8 @@ def collect(section):
                     "title": meta.get("title") or stem.replace("-", " ").title(),
                     "description": meta.get("description", ""),
                     "date": posted,
+                    "when": YEARS.sub("\\1–\\2", meta.get("when", "")),
+                    "links": ANCHOR.findall(md.reset().convert(meta.get("links", ""))),
                     "order": int(meta["order"]) if meta.get("order") else 9999,
                     "draft": unpublished or flagged,
                     "body": body,
@@ -158,6 +164,37 @@ def post_list(section, posts):
             stamp = post["date"]
             row += f'<time datetime="{stamp.isoformat()}">{stamp.strftime("%d %b %Y")}</time>'
         rows.append(row + "</li>")
+    rows.append("      </ul>")
+    return "\n".join(rows)
+
+
+def award_row(m):
+    sources = "".join(
+        link.replace("<a ", '<a class="source" ', 1) for link in ANCHOR.findall(m[2])
+    )
+    text = ANCHOR.sub("", m[2]).strip()
+    return f"<li><span>{text}</span>{sources}<time>{m[1]}</time></li>"
+
+
+def entry_list(posts):
+    if not posts:
+        return "      <p>Nothing here yet.</p>"
+    rows = ['      <ul class="entries">']
+    for post in posts:
+        label = escape(post["title"]) + (" (draft)" if post["draft"] else "")
+        rows.append("        <li>")
+        rows.append(f'          <h2>{label}<span class="when">{escape(post["when"])}</span></h2>')
+        if post["description"]:
+            rows.append(indent(md.reset().convert(post["description"]), 10))
+        if post["body"].strip():
+            body = AWARD.sub(award_row, post["body"])
+            rows.append(indent(body, 10))
+        if post["links"]:
+            sources = " ".join(
+                link.replace("<a ", '<a class="source" ', 1) for link in post["links"]
+            )
+            rows.append(f'          <p class="links">{sources}</p>')
+        rows.append("        </li>")
     rows.append("      </ul>")
     return "\n".join(rows)
 
@@ -237,7 +274,8 @@ def main():
         parts = [f"      <h1>{escape(label)}</h1>"]
         if index_body.strip():
             parts.append(indent(index_body))
-        parts.append(post_list(section, posts))
+        listed = section in LISTED
+        parts.append(entry_list(posts) if listed else post_list(section, posts))
         write(
             DIST / section / "index.html",
             render(
@@ -250,10 +288,12 @@ def main():
             ),
         )
         pages += 1
+        drafted += sum(post["draft"] for post in posts)
+        if listed:
+            continue
 
         for post in posts:
             prefix = "Draft: " if post["draft"] else ""
-            drafted += 1 if post["draft"] else 0
             parts = [f'      <h1>{escape(post["title"])}</h1>']
             if post["date"]:
                 stamp = post["date"]

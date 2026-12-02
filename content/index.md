@@ -3,4 +3,5 @@ description: Vincent Elster — Information Systems B.Sc. @ TUM, working student
 tagline: Information Systems B.Sc. @ TUM &middot; Working Student @ Hoffmann Consulting GmbH
 ---
 
-You can call me Vince. I am mainly interested in cyber security, automating bureaucracy, and cooking.
+welcome to my personal page. 
+<br>\- vince
