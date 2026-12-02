@@ -20,7 +20,7 @@ DRAFTS = ROOT / "drafts"
 DIST = ROOT / "dist"
 STATIC = ROOT / "static"
 INCLUDE_DRAFTS = "--drafts" in sys.argv
-ASSETS = ["style.css", "theme.js", "nav.js", "robots.txt"]
+ASSETS = ["style.css", "theme.js", "nav.js", "dither.js", "robots.txt"]
 
 SITE_NAME = "Vincent Elster"
 SECTIONS = [("work", "Work", "w"), ("text", "Text", "t"), ("food", "Food", "f")]
@@ -34,6 +34,7 @@ THEME_SCRIPT = """
 
 DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+TASK = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ?")
 
 md = markdown.Markdown(extensions=["extra", "sane_lists", "smarty"])
 
@@ -56,9 +57,17 @@ def slugify(value):
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
 
 
+def task_list(html):
+    def box(m):
+        checked = " checked" if m[2] != " " else ""
+        return f'<li class="task">{m[1] or ""}<input type="checkbox"{checked}> '
+
+    return TASK.sub(box, html)
+
+
 def read(path):
     meta, body = parse_front_matter(path.read_text(encoding="utf-8"))
-    return meta, md.reset().convert(body)
+    return meta, task_list(md.reset().convert(body))
 
 
 def indent(html, spaces=6):

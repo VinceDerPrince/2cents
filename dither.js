@@ -1,45 +1,10 @@
-// Dither lab: experimental, branch-only. Every effect is a toggle in the
-// panel at the bottom left, persisted in localStorage under "lab".
+// Dithered pictures, one per section: almond blossom on the home page, a
+// coffee cup for Work, a fountain pen for Text, a chef's hat for Food. Each is
+// drawn in greys, then dithered as Obra Dinn does: Bayer on what the eye
+// should land on, blue noise on everything else.
 (function () {
   var root = document.documentElement;
-  var defaults = {
-    scene: 'section',
-    time: 'auto',
-    algo: 'obra',
-    px: 2,
-    bits: false,
-    sky: false,
-    parallax: true,
-    drift: false,
-    trail: false,
-    title: false,
-    images: false,
-    dissolve: false
-  };
-  var FLAGS = ['bits', 'sky', 'trail', 'title', 'images', 'dissolve'];
-  var state = load();
-  apply();
-
-  function load() {
-    try {
-      var saved = Object.assign({}, defaults, JSON.parse(localStorage.getItem('lab')));
-      if (['section', 'almond', 'coffee', 'pen', 'rail', 'sky', 'pond', 'globe'].indexOf(saved.scene) < 0) saved.scene = defaults.scene;
-      return saved;
-    } catch (e) {
-      return Object.assign({}, defaults);
-    }
-  }
-
-  function save() {
-    try { localStorage.setItem('lab', JSON.stringify(state)); } catch (e) {}
-  }
-
-  function apply() {
-    FLAGS.forEach(function (flag) {
-      root.classList.toggle('lab-' + flag, !!state[flag]);
-    });
-    root.style.setProperty('--px', state.px + 'px');
-  }
+  var PX = 2;
 
   // ---- colour ----
 
@@ -77,7 +42,7 @@
     return m.map(function (v) { return (v + 0.5) / (n * n); });
   }
 
-  var MATRIX = { 4: bayer(4), 8: bayer(8) };
+  var BAYER = bayer(8);
   // 128×128 void-and-cluster blue noise, the size Obra Dinn uses. Shipped as
   // an image because the CSP allows same-origin images but not fetch.
   var BLUE = null;
@@ -91,60 +56,27 @@
       var d = g.getImageData(0, 0, 128, 128).data;
       BLUE = new Float32Array(128 * 128);
       for (var i = 0; i < BLUE.length; i++) BLUE[i] = (d[i * 4] + 0.5) / 256;
-      if (document.readyState !== 'loading') redraw();
+      if (document.readyState !== 'loading') drawBanner();
     };
     img.src = '/static/bluenoise.png';
   })();
 
-  var KERNELS = {
-    atkinson: [[1, 0, 1 / 8], [2, 0, 1 / 8], [-1, 1, 1 / 8], [0, 1, 1 / 8], [1, 1, 1 / 8], [0, 2, 1 / 8]],
-    floyd: [[1, 0, 7 / 16], [-1, 1, 3 / 16], [0, 1, 5 / 16], [1, 1, 1 / 16]]
-  };
-
-  // Ordered methods threshold each pixel against a tiling map. A scene mask can
-  // pin the map to what moves (green, blue: pattern offset) and, in Obra Dinn
-  // mode, pick Bayer for objects of interest (red) and blue noise for the rest.
+  // Each pixel is thresholded against a tiling map. A scene mask pins the map
+  // to what moves (its colour is an id into `pins`, holding the pattern
+  // offset) and picks Bayer for objects of interest, blue noise for the rest.
   function dither(lum, w, h, mask) {
-    var out = new Uint8Array(w * h), x, y, i;
-    var algo = state.algo;
-    if (algo === 'bayer4' || algo === 'bayer8' || algo === 'blue' || algo === 'obra') {
-      var n = algo === 'bayer4' ? 4 : 8, m = MATRIX[n];
-      var blue = (algo === 'blue' || algo === 'obra') && BLUE;
-      for (y = 0; y < h; y++) {
-        for (x = 0; x < w; x++) {
-          i = y * w + x;
-          var mx = x, my = y, useBlue = blue;
-          if (mask) {
-            var pinned = mask.pins[(mask.data[i * 4 + 1] >> 4) | ((mask.data[i * 4 + 2] >> 4) << 4) | ((mask.data[i * 4] >> 4) << 8)] || mask.pins[0];
-            mx = x - pinned.x;
-            my = y - pinned.y;
-            if (algo === 'obra' && pinned.hot) useBlue = false;
-          }
-          var limit = useBlue ? BLUE[(my & 127) * 128 + (mx & 127)] : m[(my & (n - 1)) * n + (mx & (n - 1))];
-          out[i] = lum[i] > limit ? 1 : 0;
+    var out = new Uint8Array(w * h);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var i = y * w + x, mx = x, my = y, useBlue = !!BLUE;
+        if (mask) {
+          var pinned = mask.pins[(mask.data[i * 4 + 1] >> 4) | ((mask.data[i * 4 + 2] >> 4) << 4) | ((mask.data[i * 4] >> 4) << 8)] || mask.pins[0];
+          mx = x - pinned.x;
+          my = y - pinned.y;
+          if (pinned.hot) useBlue = false;
         }
-      }
-      return out;
-    }
-    if (algo === 'noise') {
-      for (y = 0; y < h; y++) {
-        for (x = 0; x < w; x++) {
-          i = y * w + x;
-          out[i] = lum[i] > hash(x, y + 7919) ? 1 : 0;
-        }
-      }
-      return out;
-    }
-    var buf = Float32Array.from(lum), kernel = KERNELS[algo];
-    for (y = 0; y < h; y++) {
-      for (x = 0; x < w; x++) {
-        i = y * w + x;
-        var bit = buf[i] > 0.5 ? 1 : 0, err = buf[i] - bit;
-        out[i] = bit;
-        for (var k = 0; k < kernel.length; k++) {
-          var nx = x + kernel[k][0], ny = y + kernel[k][1];
-          if (nx >= 0 && nx < w && ny < h) buf[ny * w + nx] += err * kernel[k][2];
-        }
+        var limit = useBlue ? BLUE[(my & 127) * 128 + (mx & 127)] : BAYER[(my & 7) * 8 + (mx & 7)];
+        out[i] = lum[i] > limit ? 1 : 0;
       }
     }
     return out;
@@ -175,223 +107,23 @@
     return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
   }
 
-  function vnoise(x, y) {
-    var xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
-    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
-    var a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-  }
-
-  function fbm(x, y) {
-    var sum = 0, amp = 0.5;
-    for (var i = 0; i < 5; i++) {
-      sum += amp * vnoise(x, y);
-      x *= 2.03;
-      y *= 2.03;
-      amp *= 0.5;
-    }
-    return sum / 0.96875;
-  }
-
   function smooth(a, b, v) {
     var t = Math.min(1, Math.max(0, (v - a) / (b - a)));
     return t * t * (3 - 2 * t);
   }
 
-  function hash3(x, y, z) { return hash(x + Math.imul(z, 1013), y - Math.imul(z, 7919)); }
-
-  function vnoise3(x, y, z) {
-    var zi = Math.floor(z), zf = z - zi, w = zf * zf * (3 - 2 * zf);
-    var xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
-    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
-    function layer(zz) {
-      var a = hash3(xi, yi, zz), b = hash3(xi + 1, yi, zz), c = hash3(xi, yi + 1, zz), d = hash3(xi + 1, yi + 1, zz);
-      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-    }
-    var lo = layer(zi);
-    return lo + (layer(zi + 1) - lo) * w;
-  }
-
-  function fbm3(x, y, z) {
-    var sum = 0, amp = 0.5;
-    for (var i = 0; i < 4; i++) {
-      sum += amp * vnoise3(x, y, z);
-      x *= 2.03;
-      y *= 2.03;
-      z *= 2.03;
-      amp *= 0.5;
-    }
-    return sum / 0.9375;
-  }
-
-  // ---- banner scenes: sky, pond, globe ----
-
-  var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var pointer = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
-  var TIMES = { dawn: 6.6, noon: 12.5, dusk: 17.7, night: 0.5 };
-
-  function hour() {
-    if (TIMES[state.time] !== undefined) return TIMES[state.time];
-    var now = new Date();
-    return now.getHours() + now.getMinutes() / 60;
-  }
-
-  // Sun by day, moon by night; each crosses from left (rise) to right (set).
-  function celestial(hr) {
-    var e = Math.sin((Math.PI * (hr - 6)) / 12);
-    var sun = e > -0.06;
-    var arc = sun ? (hr - 6) / 12 : ((hr + 6) % 24) / 12;
-    return {
-      sun: sun,
-      x: 0.12 + 0.76 * arc,
-      elev: Math.max(0.05, sun ? e : Math.sin(Math.PI * arc)),
-      day: smooth(-0.1, 0.35, e),
-      twilight: Math.exp(-Math.pow(e / 0.18, 2))
-    };
-  }
-
-  // ox, oy: pointer offset from the viewport centre, -0.5..0.5. Far layers
-  // (body, stars) shift least, near layers (sea) most: that is the depth.
-  function sky(w, h, t, ox, oy) {
-    var lum = new Float32Array(w * h), cel = celestial(hour());
-    var hy = Math.round(h * (0.66 - oy * 0.06));
-    var r = h * (cel.sun ? 0.085 : 0.1);
-    var mx = w * cel.x - ox * w * 0.02;
-    var my = hy - r * 0.6 - cel.elev * (hy - r * 2.2);
-    var base = 0.02 + 0.1 * cel.day, gain = 0.22 + 0.04 * cel.day;
-    var glow = 0.45 + 0.4 * cel.twilight;
-    var starShift = Math.round(ox * w * 0.01);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        var v, dx = x - mx, dy = y - my, d = Math.sqrt(dx * dx + dy * dy);
-        if (y < hy) {
-          var k = y / hy;
-          v = base + gain * k * k * k;
-          if (cel.day < 0.5 && k < 0.85 && hash(x + starShift, y) > 0.994) v = 1;
-          if (d < r) {
-            var z = Math.sqrt(1 - (d * d) / (r * r));
-            v = cel.sun ? 1 : 0.6 + 0.4 * z - 0.25 * Math.max(0, (dx + dy) / (r * 1.4));
-          } else {
-            v += (cel.sun ? 0.6 + 0.3 * cel.twilight : 0.5) * Math.exp(-(d - r) / (r * (cel.sun ? 1.2 : 0.7)));
-          }
-          var c = fbm(x / (w * 0.09) + t + ox * 0.6, y / (h * 0.07));
-          var cloud = smooth(0.42, 0.68, c) * smooth(0.0, 0.3, k);
-          var lit = 0.3 + 0.25 * cel.day + 0.75 * Math.exp(-d / (r * 4));
-          var detail = fbm(x / (w * 0.02) + t * 2 + ox * 1.2, y / (h * 0.03));
-          v = v * (1 - cloud) + cloud * lit * (0.35 + 0.8 * detail * detail);
-          v += glow * Math.exp(-(hy - y) / (h * 0.03));
-        } else {
-          var s = (y - hy) / (h - hy);
-          v = (0.2 + 0.15 * cel.day) * (1 - s) * (1 - s);
-          var near = mx - ox * w * 0.08 * s;
-          var spread = w * 0.025 + s * w * 0.1;
-          var column = Math.exp(-Math.pow((x - near) / spread, 2));
-          var ripple = fbm(x / (w * 0.035) + t * 0.6 + ox * 1.5 * (1 + s), (y - hy) / (1.1 + s * 3));
-          v += column * smooth(0.48, 0.62, ripple) * (0.95 - 0.5 * s) * (0.7 + 0.5 * (1 - cel.elev));
-          v *= 1 - smooth(0.6, 1, s);
-        }
-        lum[y * w + x] = v;
-      }
-    }
-    return lum;
-  }
-
-  // A heightfield wave simulation; the pointer and the odd raindrop disturb it.
-  var pond = null;
-
-  function pondGrid(w, h) {
-    if (!pond || pond.w !== w || pond.h !== h) {
-      pond = { w: w, h: h, a: new Float32Array(w * h), b: new Float32Array(w * h) };
-    }
-    return pond;
-  }
-
-  function splash(gx, gy, r, amount) {
-    if (!pond) return;
-    for (var y = Math.max(1, Math.floor(gy - r)); y <= Math.min(pond.h - 2, gy + r); y++) {
-      for (var x = Math.max(1, Math.floor(gx - r)); x <= Math.min(pond.w - 2, gx + r); x++) {
-        var d = Math.hypot(x - gx, y - gy);
-        if (d < r) pond.a[y * pond.w + x] += amount * (1 - d / r);
-      }
-    }
-  }
-
-  function pondStep() {
-    var w = pond.w, h = pond.h, a = pond.a, b = pond.b;
-    for (var y = 1; y < h - 1; y++) {
-      for (var x = 1; x < w - 1; x++) {
-        var i = y * w + x;
-        b[i] = ((a[i - 1] + a[i + 1] + a[i - w] + a[i + w]) / 2 - b[i]) * 0.985;
-      }
-    }
-    pond.a = b;
-    pond.b = a;
-  }
-
-  function pondScene(w, h) {
-    pondGrid(w, h);
-    if (Math.random() < 0.06) splash(Math.random() * w, Math.random() * h * 0.8, 3, 6);
-    pondStep();
-    pondStep();
-    var a = pond.a, lum = new Float32Array(w * h);
-    for (var y = 1; y < h - 1; y++) {
-      var s = y / h;
-      for (var x = 1; x < w - 1; x++) {
-        var i = y * w + x;
-        var slope = a[i - 1] - a[i + 1] + a[i - w] - a[i + w];
-        lum[i] = (0.03 + 0.08 * (1 - s) + Math.abs(slope) * 0.9) * (1 - smooth(0.7, 1, s));
-      }
-    }
-    return lum;
-  }
-
-  // A turning globe: pointer x turns it, pointer y tilts it, and the light
-  // comes from wherever the pointer is.
-  function globe(w, h, t, ox, oy) {
-    var lum = new Float32Array(w * h);
-    var R = h * 0.4, cx = w / 2, cy = h * 0.5;
-    var spin = t * 0.25 + ox * 2.5, tilt = 0.35 + oy * 1.2;
-    var cs = Math.cos(spin), ss = Math.sin(spin), ct = Math.cos(tilt), st = Math.sin(tilt);
-    var lx = ox * 3, ly = oy * 3, lz = 1, ln = Math.hypot(lx, ly, lz);
-    lx /= ln; ly /= ln; lz /= ln;
-    var GRID = Math.PI / 6;
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        var nx = (x - cx) / R, ny = (y - cy) / R, d2 = nx * nx + ny * ny, v;
-        if (d2 < 1) {
-          var nz = Math.sqrt(1 - d2);
-          var py = ny * ct - nz * st, pz = ny * st + nz * ct;
-          var px = nx * cs - pz * ss;
-          pz = nx * ss + pz * cs;
-          var land = fbm3(px * 1.6 + 9, py * 1.6, pz * 1.6) > 0.53;
-          var shade = Math.max(0, nx * lx + ny * ly + nz * lz);
-          var spec = land ? 0 : Math.pow(Math.max(0, 2 * shade * nz - lz), 24);
-          v = (land ? 0.95 : 0.4) * shade + 0.7 * spec;
-          var lat = Math.asin(Math.max(-1, Math.min(1, py))), lon = Math.atan2(px, pz);
-          var gl = Math.abs(lat / GRID - Math.round(lat / GRID)), go = Math.abs(lon / GRID - Math.round(lon / GRID));
-          if (Math.min(gl, go * Math.cos(lat)) < 0.03) v = Math.max(v, 0.35 + 0.4 * shade);
-          v *= 1 - 0.5 * Math.pow(Math.sqrt(d2), 6);
-        } else {
-          v = 0.4 * Math.exp(-(Math.sqrt(d2) - 1) * 9);
-          if (hash(x, y) > 0.996) v = 0.6 + 0.4 * Math.sin(t * 3 + x);
-        }
-        lum[y * w + x] = v;
-      }
-    }
-    return lum;
-  }
-
   // ---- pictures: one per section, standing on the page with no background ----
   // Each returns lum plus alpha; uncovered pixels stay transparent.
 
-  var PICTURES = { '': 'almond', work: 'coffee', text: 'pen', food: 'rail' };
-  var SCENE_OF = { almond: almondScene, coffee: coffeeScene, pen: penScene, rail: railScene };
+  var PICTURES = { '': 'almond', work: 'coffee', text: 'pen', food: 'hat' };
+  var SCENE_OF = { almond: almondScene, coffee: coffeeScene, pen: penScene, hat: hatScene };
 
   function pictureView() {
-    if (state.scene !== 'section') return state.scene;
     return PICTURES[location.pathname.split('/')[1] || ''] || null;
   }
 
+  var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var pointer = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
   var stage = null, maskStage = null, local = null, lastFrame = 0;
 
   function rgb(v) {
@@ -418,11 +150,54 @@
   var almond = null, almondBorn = 0, petals = [];
   var windLevel = 0, windDir = 1, windPhase = 0, lastPointer = null;
 
-  // As in the painting: long gnarled branches entering from the bottom corners
-  // and spreading diagonally across, kinked at every node, side shoots
-  // alternating, twigs ending in blossom. Every piece notes when it grows in.
-  function growAlmond(W) {
-    var segs = [], blooms = [], seed = 7, GROW = Math.max(45, W / 8);
+  // How often limbs (not twigs) of different trunks cross on screen.
+  function crossings(segs, W) {
+    var limbs = segs.filter(function (sg) { return sg.level < 2; }).map(function (sg) {
+      return [sg.a, sg.b].map(function (p) { return [W / 2 + ((p[0] - W / 2) * 220) / (220 + p[2]), 60 + ((p[1] - 60) * 220) / (220 + p[2])]; }).concat(sg.trunk);
+    });
+    function side(a, b, c) { return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); }
+    var count = 0;
+    for (var i = 0; i < limbs.length; i++) {
+      for (var j = i + 1; j < limbs.length; j++) {
+        var u = limbs[i], v = limbs[j];
+        if (u[2] !== v[2] && side(u[0], u[1], v[0]) * side(u[0], u[1], v[1]) < 0 && side(v[0], v[1], u[0]) * side(v[0], v[1], u[1]) < 0) count++;
+      }
+    }
+    return count;
+  }
+
+  // One tree a day: the date seeds ten candidates and the best one wins, so
+  // every visitor sees the same tree until midnight.
+  // Blossoms are counted in eight columns across the page: an empty column, a
+  // crowded one, or a tree too thin or too dense overall all cost; so does
+  // every crossing of two trunks' limbs past the first few.
+  function growAlmond(W, day) {
+    var base = hash(day.getFullYear(), day.getMonth() * 32 + day.getDate()), best = null, bestCost = Infinity;
+    // Fewest buds in early March, when almonds flower; most at the end of summer.
+    var doy = (day - new Date(day.getFullYear(), 0, 1)) / 864e5;
+    var budding = 0.2 - 0.1 * Math.cos(((doy - 60) / 365) * Math.PI * 2);
+    for (var c = 0; c < 10; c++) {
+      var tree = growTree(W, 1 + Math.floor(hash(Math.floor(base * 1e9), c) * 2147483645), budding);
+      var cols = [0, 0, 0, 0, 0, 0, 0, 0], mean = tree.blooms.length / 8 || 1;
+      tree.blooms.forEach(function (bl) {
+        var x = W / 2 + ((bl.c[0] - W / 2) * 220) / (220 + bl.c[2]);
+        cols[Math.max(0, Math.min(7, Math.floor((x / W) * 8)))]++;
+      });
+      var cost = Math.abs(tree.blooms.length / (W * 0.25) - 1) + Math.max(0, crossings(tree.segs, W) - 4) * 0.15;
+      cols.forEach(function (n) { cost += Math.abs(n - mean) / mean / 4; });
+      if (cost < bestCost) {
+        best = tree;
+        bestCost = cost;
+      }
+    }
+    return { W: W, day: day.toDateString(), segs: best.segs, blooms: best.blooms };
+  }
+
+  // As in the painting: long gnarled branches entering from the bottom and
+  // spreading diagonally across, kinked at every node, side shoots alternating,
+  // twigs ending in blossom. Every piece notes when it grows in.
+  function growTree(W, seed, budding) {
+    var segs = [], blooms = [], GROW = Math.max(45, W / 8);
     function rnd() {
       seed = (seed * 16807) % 2147483647;
       return seed / 2147483647;
@@ -431,49 +206,123 @@
       var c = Math.cos(a), s = Math.sin(a);
       return [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]];
     }
+    // Crowding is judged where things land on screen (almondScene's projection),
+    // on a coarse grid: branches kink toward open space, shoots thin out where
+    // it is busy, and blossoms keep their distance.
+    var CELL = 6, SPACE = 6, crowd = {}, placed = {};
+    function screen(p) {
+      var k = 220 / (220 + p[2]);
+      return [W / 2 + (p[0] - W / 2) * k, 60 + (p[1] - 60) * k];
+    }
+    function key(q, i, j) { return (Math.floor(q[0] / CELL) + i) + ',' + (Math.floor(q[1] / CELL) + j); }
+    function mark(p, amount) {
+      var c = key(screen(p), 0, 0);
+      crowd[c] = (crowd[c] || 0) + amount;
+    }
+    function density(p) {
+      var q = screen(p), sum = 0;
+      for (var i = -1; i <= 1; i++) for (var j = -1; j <= 1; j++) sum += crowd[key(q, i, j)] || 0;
+      return sum;
+    }
     function bloom(at, reach, trunk, delay) {
+      var c = vadd(at, [(rnd() - 0.5) * 5, (rnd() - 0.5) * 5, (rnd() - 0.5) * 6]), q = screen(c);
+      // Only where the whole flower fits on the canvas, with room to sway.
+      var room = (8 * 220) / (220 + c[2]) + 5;
+      if (q[0] < room || q[0] > W - room || q[1] < room || q[1] > 100 - room) return;
+      for (var i = -1; i <= 1; i++) {
+        for (var j = -1; j <= 1; j++) {
+          var near = placed[key(q, i, j)] || [];
+          for (var m = 0; m < near.length; m++) if (Math.hypot(near[m][0] - q[0], near[m][1] - q[1]) < SPACE) return;
+        }
+      }
+      (placed[key(q, 0, 0)] = placed[key(q, 0, 0)] || []).push(q);
+      mark(c, 2);
       blooms.push({
-        c: vadd(at, [(rnd() - 0.5) * 5, (rnd() - 0.5) * 5, (rnd() - 0.5) * 6]),
+        c: c,
         n: vnorm([(rnd() - 0.5) * 2, (rnd() - 0.5) * 2, -0.5 - rnd()]),
         r: 5 + rnd() * 3,
-        bud: rnd() < 0.18,
+        bud: rnd() < budding,
         spin: rnd() * 6.28,
         reach: reach,
         trunk: trunk,
         born: delay + reach / GROW + 0.2 + rnd() * 0.9
       });
     }
-    function grow(p, dir, len, thick, level, reach, trunk, delay) {
-      var steps = [main, 5, 3][level], kink = rnd() < 0.5 ? -1 : 1, side = kink;
-      for (var k = 0; k < steps; k++) {
-        kink = -kink;
-        dir = vnorm(vadd(turn(dir, kink * (0.12 + rnd() * 0.2)), [0, 0, (rnd() - 0.5) * 0.25]));
-        // Stay inside the band: shy of the top edge, never back into the ground.
-        if (p[1] < 32) dir = vnorm(vadd(dir, [0, 0.45, 0]));
-        if (p[1] > 80 && dir[1] > -0.2) dir = vnorm(vadd(dir, [0, -0.3, 0]));
-        var seg = len * (0.8 + rnd() * 0.4), q = vadd(p, vmul(dir, seg)), next = thick * (level ? 0.84 : 0.9);
-        segs.push({ a: p, b: q, w: (thick + next) * 0.65, reach: reach, reach2: reach + seg, trunk: trunk, born: delay + reach / GROW, dur: seg / GROW });
-        reach += seg;
-        if (level < 2 && k > 0 && rnd() < (level ? 0.5 : 0.7)) {
-          side = -side;
-          var child = vnorm(vadd(turn(dir, side * (0.6 + rnd() * 0.5)), [0, 0, (rnd() - 0.5) * 0.8]));
-          grow(q, child, len * 0.6, next * 0.6, level + 1, reach, trunk, delay);
-        }
-        if (level >= 1) for (var b = Math.floor(rnd() * 3); b > 0; b--) bloom(q, reach, trunk, delay);
-        p = q;
-        thick = next;
+    // Every branch grows a step at a time, in the order they appear on screen,
+    // so open space goes to whichever gets there first, not to the first trunk.
+    var tips = [];
+    function sprout(p, dir, len, thick, level, reach, trunk, delay, steps) {
+      var kink = rnd() < 0.5 ? -1 : 1;
+      tips.push({ p: p, dir: dir, len: len, thick: thick, level: level, reach: reach, trunk: trunk, delay: delay, k: 0, steps: steps || [0, 5, 3][level], kink: kink, side: kink });
+    }
+    function step(t) {
+      var p = t.p, dir = t.dir, len = t.len, level = t.level, reach = t.reach;
+      var kink = (t.kink = -t.kink);
+      var bend = 0.12 + rnd() * 0.2, seg = len * (0.8 + rnd() * 0.4);
+      if (density(vadd(p, vmul(turn(dir, -kink * bend), seg))) + 2 < density(vadd(p, vmul(turn(dir, kink * bend), seg)))) kink = t.kink = -kink;
+      dir = vnorm(vadd(turn(dir, kink * bend), [0, 0, (rnd() - 0.5) * 0.25]));
+      // Stay inside the band: shy of the top and side edges, never back into the ground.
+      var seen = screen(p);
+      if (p[1] < 32) dir = vnorm(vadd(dir, [0, seen[1] < 20 ? 1 : 0.45, 0]));
+      if (seen[0] < 15 && dir[0] < 0.3) dir = vnorm(vadd(dir, [0.5, 0, 0]));
+      if (seen[0] > W - 15 && dir[0] > -0.3) dir = vnorm(vadd(dir, [-0.5, 0, 0]));
+      if (p[1] > 80 && dir[1] > -0.2) dir = vnorm(vadd(dir, [0, -0.3, 0]));
+      var q = vadd(p, vmul(dir, seg)), next = t.thick * (level ? 0.84 : 0.9), end = screen(q);
+      // A limb about to leave the canvas stops short and flowers where it is;
+      // trunks only once they are in, since they rise from beyond the edge.
+      if ((level || t.k > 2) && (end[0] < 2 || end[0] > W - 2 || end[1] < 2 || end[1] > 98)) {
+        t.k = t.steps;
+        flower(t.p, t);
+        return;
       }
-      for (var tip = 2 + Math.floor(rnd() * 3); tip > 0; tip--) bloom(p, reach, trunk, delay);
+      segs.push({ a: p, b: q, w: (t.thick + next) * 0.65, level: level, reach: reach, reach2: reach + seg, trunk: t.trunk, born: t.delay + reach / GROW, dur: seg / GROW });
+      mark(vmul(vadd(p, q), 0.5), 1);
+      mark(q, 1);
+      reach += seg;
+      if (level < 2 && t.k > 0 && rnd() < (level ? 0.5 : 0.7) * Math.max(0, 1 - density(q) / 16)) {
+        t.side = -t.side;
+        var spread = t.side * (0.6 + rnd() * 0.5), tilt = [0, 0, (rnd() - 0.5) * 0.8];
+        if (density(vadd(q, vmul(turn(dir, -spread), len))) + 2 < density(vadd(q, vmul(turn(dir, spread), len)))) spread = -spread;
+        sprout(q, vnorm(vadd(turn(dir, spread), tilt)), len * 0.6, next * 0.6, level + 1, reach, t.trunk, t.delay);
+      }
+      if (level >= 1 && rnd() < 0.5) bloom(q, reach, t.trunk, t.delay);
+      t.p = q;
+      t.dir = dir;
+      t.thick = next;
+      t.reach = reach;
+      if (++t.k === t.steps) flower(q, t);
     }
-    // Main branches long enough that the two from each corner meet across their span.
-    var pairs = Math.max(1, Math.round(W / 600)), main = Math.max(8, Math.round((W / pairs) * 0.045));
-    for (var i = 0; i < pairs; i++) {
-      var x0 = (W * i) / pairs, x1 = (W * (i + 1)) / pairs;
-      grow([x0 - 8, 104, 8], vnorm([0.8, -0.6, 0]), 15, 5, 0, 0, i * 3, i * 0.3);
-      grow([x1 + 8, 100, -12], vnorm([-0.85, -0.5, 0.05]), 14, 4.5, 0, 0, i * 3 + 1, 0.5 + i * 0.3);
-      grow([x0 + (x1 - x0) * 0.35, 106, 45], vnorm([0.5, -0.85, 0]), 12, 3.5, 0, 0, i * 3 + 2, 1 + i * 0.3);
+    function flower(at, t) {
+      for (var tip = 1 + Math.floor(rnd() * 2); tip > 0; tip--) bloom(at, t.reach, t.trunk, t.delay);
     }
-    return { W: W, segs: segs, blooms: blooms };
+    // A few long trunks, at least one leaning each way. Each enters from a
+    // bottom corner, rises from the ground, or reaches in low from the side
+    // edge, as the painting's do; some cross half the page, some most of it.
+    var n = 2 + Math.floor(rnd() * Math.min(2, W / 250)), lean = rnd() < 0.5 ? -1 : 1;
+    for (var i = 0; i < n; i++) {
+      if (i === 1) lean = -lean;
+      else if (i) lean = rnd() < 0.5 ? -1 : 1;
+      var from = rnd(), edge = lean > 0 ? -8 : W + 8, at, dir;
+      if (from < 0.35) {
+        at = [edge, 100 + rnd() * 6];
+        dir = [lean * (0.6 + rnd() * 0.3), -0.4 - rnd() * 0.4];
+      } else if (from < 0.6) {
+        at = [edge, 50 + rnd() * 35];
+        dir = [lean, -0.1 - rnd() * 0.35];
+      } else {
+        at = [W * (lean > 0 ? 0.05 : 0.45) + W * rnd() * 0.5, 104];
+        dir = [lean * (0.2 + rnd() * 0.6), -0.6 - rnd() * 0.4];
+      }
+      var steps = Math.max(6, Math.round((W * (0.4 + rnd() * 0.4)) / 15));
+      sprout([at[0], at[1], -12 + rnd() * 50], vnorm([dir[0], dir[1], 0]), 13 + rnd() * 3, 3.5 + rnd() * 1.5, 0, 0, i, rnd() * 1.2, steps);
+    }
+    while (tips.length) {
+      var at = 0;
+      for (var j = 1; j < tips.length; j++) if (tips[j].delay + tips[j].reach / GROW < tips[at].delay + tips[at].reach / GROW) at = j;
+      step(tips[at]);
+      if (tips[at].k === tips[at].steps) tips.splice(at, 1);
+    }
+    return { segs: segs, blooms: blooms };
   }
 
   // A shared kit for pictures drawn with canvas paths: every shape also lands on
@@ -585,11 +434,19 @@
 
   function almondScene(w, h, t, ox, oy) {
     var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin;
-    var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still;
+    var s = h / 100, W = w / s, dt = frameTime(), react = !still;
     // Fog fades into the page; branches are dark on a light page, rimmed on a dark one.
     var PAGE = root.classList.contains('light') ? 1 : 0;
     var BR = PAGE ? [0.02, 0.16, 0.34] : [0.75, 0.3, 0.6];
-    if (!almond || almond.W !== Math.round(W)) almond = growAlmond(Math.round(W));
+    // A resize reshapes the tree in place; a new day grows it in from the ground.
+    var day = new Date().toDateString();
+    if (!almond || almond.W !== Math.round(W) || almond.day !== day) {
+      if (almond && almond.day !== day) {
+        almondBorn = 0;
+        petals = [];
+      }
+      almond = growAlmond(Math.round(W), new Date());
+    }
     if (!almondBorn) almondBorn = performance.now();
     var age = still ? Infinity : (performance.now() - almondBorn) / 1000;
 
@@ -734,16 +591,16 @@
   // hidden; when the key cap is drawn round the V, the ink fades and the link
   // dissolves in where it was.
   var signedBefore = false;
-  try { signedBefore = sessionStorage.getItem('lab-signed') === '1'; } catch (e) {}
+  try { signedBefore = sessionStorage.getItem('signed') === '1'; } catch (e) {}
   var quill = { x: 30, y: 60, lift: 1, lean: 0, ink: [], stroke: 0, idle: 0, auto: 0, sig: null, signed: signedBefore || still };
-  if (!quill.signed && state.sky && (state.scene === 'pen' || (state.scene === 'section' && location.pathname.split('/')[1] === 'text'))) {
-    root.classList.add('lab-unsigned');
+  if (!quill.signed && location.pathname.split('/')[1] === 'text') {
+    root.classList.add('unsigned');
   }
 
   function revealSite(dissolve) {
-    if (!root.classList.contains('lab-unsigned')) return;
-    root.classList.remove('lab-unsigned');
-    if (dissolve) root.classList.add('lab-signed');
+    if (!root.classList.contains('unsigned')) return;
+    root.classList.remove('unsigned');
+    if (dissolve) root.classList.add('signed');
   }
 
   var sigPlan = null;
@@ -793,7 +650,7 @@
 
   function penScene(w, h, t) {
     var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
-    var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still, now = performance.now() / 1000;
+    var s = h / 100, W = w / s, dt = frameTime(), react = !still, now = performance.now() / 1000;
     var PAGE = root.classList.contains('light') ? 1 : 0, INK = PAGE ? 0.03 : 0.97, EDGE = PAGE ? 0.02 : 0.75;
     // A black pen on a light page, a silver one on a dark page.
     var BODY = PAGE ? 0.14 : 0.5, SHINE = PAGE ? 0.62 : 0.95;
@@ -817,7 +674,7 @@
       if (!q.signed) q.auto += dt;
       if (!q.signed && q.auto > total) {
         q.signed = true;
-        try { sessionStorage.setItem('lab-signed', '1'); } catch (e) {}
+        try { sessionStorage.setItem('signed', '1'); } catch (e) {}
         // The ink dries at once and fades over two seconds as the link comes in.
         q.ink.forEach(function (p) { p.at = Math.min(p.at, now - 7); });
         revealSite(true);
@@ -940,185 +797,325 @@
     return kit.read();
   }
 
-  // ---- ticket rail (Food): every recipe is an order ticket clipped to a steel
-  // rail. They slide in on load, swing when the pointer brushes past, lift
-  // when pointed at, and open the recipe when clicked. Titles are read from
-  // the page: on the section index, its post list; on a recipe, its heading.
-  // "Dish | a, b, c" becomes the dish and its lines. ----
+  // ---- chef's hat (Food): a toque on the counter with a rat under it. The
+  // pointer is a lamp: over the hat, the cloth glows and the rat's shadow
+  // shows through, standing up and sniffing at the light. A click lifts the
+  // hat off it; another puts it back. Now and then the hat hops on its own. ----
 
-  var rail = null;
+  var toque = { lift: 0, vl: 0, tilt: 0, vt: 0, lit: 0, open: false, hover: false, face: 1, hop: -1, light: null, cx: 0, s: 1 };
+  var HAT_FLOOR = 92, HAT_LIFT = 40, HAT_TOP = 57;
+  var CROWN = 15, BAND = 12.5, PLEATS = 9;
+  var PUFFS = [[-14, -35, 8], [14, -35, 8], [-8, -43, 9.5], [8, -43, 9.5], [0, -47, 9], [0, -36, 9.5]];
+  // Fold creases on the puff: from, control, to.
+  var FOLDS = [[-3, -29, -5, -38, -10, -48], [3, -29, 5, -38, 10, -48], [-8, -30, -13, -34, -18, -40],
+    [8, -30, 13, -34, 18, -40], [0, -30, 0.5, -40, -1, -50]];
 
-  function railOrders() {
-    var links = document.querySelectorAll('main .posts a'), orders = [];
-    links.forEach(function (a) {
-      var title = '';
-      a.childNodes.forEach(function (n) { if (n.nodeType === 3) title += n.textContent; });
-      var date = a.parentNode.querySelector('time');
-      orders.push({ title: title.replace(/\s*\(draft\)\s*$/, '').trim(), href: a.getAttribute('href'), date: date ? date.textContent : '' });
-    });
-    if (!orders.length) {
-      var h1 = document.querySelector('main h1');
-      if (h1 && location.pathname.split('/').filter(Boolean).length > 1) orders.push({ title: h1.textContent.trim(), href: null, date: '' });
-    }
-    return orders;
+  function overHat(x, y) {
+    var top = HAT_FLOOR - HAT_TOP - toque.lift * HAT_LIFT;
+    return Math.abs(x - toque.cx) < 23 && y > top && y < HAT_FLOOR + 1;
   }
 
-  // The ticket itself, painted once per size: paper, ink, a torn bottom edge.
-  function paintTicket(order, n, tw, th) {
-    var c = document.createElement('canvas'), g = c.getContext('2d'), u = th / 100;
-    c.width = Math.ceil(tw);
-    c.height = Math.ceil(th);
-    g.fillStyle = rgb(1);
-    g.fillRect(0, 0, c.width, c.height);
-    g.fillStyle = rgb(0.04);
-    g.strokeStyle = rgb(0.04);
-    var pad = 4 * u, y = 14 * u, font = 'Helvetica Neue, Helvetica, Arial, sans-serif';
-    g.font = 'bold ' + Math.round(6 * u) + 'px ' + font;
-    g.textBaseline = 'alphabetic';
-    g.fillText('#' + (n < 9 ? '0' : '') + (n + 1), pad, y);
-    g.font = Math.round(5 * u) + 'px ' + font;
-    var stamp = order ? order.date : '';
-    g.fillText(stamp, tw - pad - g.measureText(stamp).width, y);
-    g.lineWidth = Math.max(1, 0.6 * u);
-    g.setLineDash([2 * u, 1.5 * u]);
+  // The toque's outline in its own units (the band's foot at 0, y up negative):
+  // pleated crown, band, and the puffs gathered on top, all wound one way so
+  // they fill and clip as one shape.
+  function hatPath(g) {
     g.beginPath();
-    g.moveTo(pad, y + 4 * u);
-    g.lineTo(tw - pad, y + 4 * u);
-    g.stroke();
-    g.setLineDash([]);
-    y += 13 * u;
-    function wrap(text, size, bold, prefix) {
-      g.font = (bold ? 'bold ' : '') + Math.round(size * u) + 'px ' + font;
-      var words = text.split(/\s+/), lineText = prefix || '';
-      words.forEach(function (word) {
-        var next = lineText ? lineText + ' ' + word : word;
-        if (g.measureText(next).width > tw - pad * 2 && lineText) {
-          g.fillText(lineText, pad, y);
-          y += size * 1.25 * u;
-          lineText = '  ' + word;
-        } else {
-          lineText = next;
-        }
-      });
-      if (lineText) {
-        g.fillText(lineText, pad, y);
-        y += size * 1.25 * u;
-      }
-    }
-    if (order) {
-      var parts = order.title.split('|'), dish = parts[0].trim(), lines = parts[1] ? parts[1].split(',') : [];
-      wrap('1x ' + dish.toUpperCase(), 7, true);
-      y += 3 * u;
-      lines.forEach(function (l) { if (y < 92 * u) wrap(l.trim(), 6.5, false, '–'); });
-    } else {
-      // A blank order: scribbled lines that are not meant to be read.
-      for (var r = 0; r < 6; r++) {
-        var len = (0.35 + hash(n, r) * 0.55) * (tw - pad * 2);
-        g.lineWidth = Math.max(1, 1.2 * u);
-        g.beginPath();
-        for (var x = 0; x < len; x += 1.5 * u) g.lineTo(pad + x, y - 2 * u + Math.sin(x / u + r * 3 + n) * 1.2 * u);
-        g.stroke();
-        y += 8 * u;
-      }
-    }
-    return c;
+    g.moveTo(-CROWN, -30);
+    g.lineTo(CROWN, -30);
+    g.lineTo(BAND, 0);
+    g.lineTo(-BAND, 0);
+    g.closePath();
+    PUFFS.forEach(function (c) {
+      g.moveTo(c[0] + c[2], c[1]);
+      g.arc(c[0], c[1], c[2], 0, Math.PI * 2);
+    });
   }
 
-  function railScene(w, h, t) {
-    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, ctx = kit.ctx, line = kit.line, dot = kit.dot, poly = kit.poly;
-    var s = h / 100, W = w / s, dt = frameTime(), react = state.parallax && !still;
-    var PAGE = root.classList.contains('light') ? 1 : 0, EDGE = PAGE ? 0.02 : 0.75;
-    var TW = 40, TH = 80, GAP = 44, RAIL = 12;
-
-    if (!rail || rail.s !== s) {
-      var orders = railOrders(), tickets = [];
-      // Blank orders fill the rail out to four, so it never looks bare.
-      for (var i = 0; i < Math.max(4, orders.length); i++) {
-        tickets.push({ order: orders[i] || null, art: paintTicket(orders[i] || null, i, TW * s, TH * s), sw: 0, vs: 0, tw: 0, vt: 0, fw: 0, vf: 0, landed: false });
-      }
-      rail = { s: s, tickets: tickets, born: rail ? rail.born : performance.now(), hover: -1 };
+  // A rat standing on its hind legs, feet at (x, y), facing +x (o.face flips it).
+  // With o.sil it is a single flat shadow; otherwise shaded, rimmed, and alive.
+  function drawRat(g, x, y, k, o, EDGE) {
+    var px1 = 1 / (k * o.sc);
+    g.save();
+    g.translate(x * k, y * k);
+    g.scale(k * o.sc * o.face, k * o.sc);
+    if (o.sil !== undefined) {
+      g.fillStyle = rgb(o.sil);
+      g.strokeStyle = rgb(o.sil);
     }
-    var age = still ? Infinity : (performance.now() - rail.born) / 1000;
-    var n = rail.tickets.length, span = (n - 1) * GAP, x0 = W / 2 - span / 2;
+    function oval(cx, cy, rx, ry, rot, v, rim) {
+      g.beginPath();
+      g.ellipse(cx, cy, rx, ry, rot, 0, Math.PI * 2);
+      if (o.sil !== undefined) return g.fill();
+      g.fillStyle = rgb(v);
+      g.fill();
+      if (!rim) return;
+      g.strokeStyle = rgb(EDGE);
+      g.lineWidth = px1;
+      g.stroke();
+    }
+    function stroke(width, v) {
+      if (o.sil === undefined) g.strokeStyle = rgb(v);
+      g.lineWidth = Math.max(px1, width);
+      g.stroke();
+    }
+    // Tail first, curling away behind it on the counter.
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(-4, -2.5);
+    g.bezierCurveTo(-11, 1, -17, 1, -19, -3 + o.tail);
+    if (o.sil === undefined) stroke(1.9, EDGE);
+    stroke(1.3, 0.72);
+    oval(-3.5, -0.7, 3.4, 1.2, 0, 0.72, true);
+    oval(4, -0.7, 3.4, 1.2, 0, 0.72, true);
+    oval(-0.5, -6, 7.5, 6, 0, 0.4, true);
+    oval(0.5, -14, 6.3, 10 * o.breath, 0, 0.45, true);
+    if (o.sil === undefined) oval(2.4, -13, 3.5, 7 * o.breath, 0, 0.88, false);
+    oval(3.2, -17.5, 1.3, 2.8, -0.3, 0.62, true);
+    oval(5, -18, 1.3, 2.8, -0.6, 0.7, true);
+    // The head turns to look; the snout twitches while it sniffs.
+    g.save();
+    g.translate(1.5, -24);
+    g.rotate(o.look);
+    var sn = o.sniff;
+    oval(-2.5, -6, 2.8, 3.3, -0.35, 0.5, true);
+    if (o.sil === undefined) oval(-2.4, -6, 1.6, 2.1, -0.35, 0.86, false);
+    oval(4.2 + sn, -0.6, 4.2, 2.6, 0.12, 0.6, true);
+    oval(0, -1.5, 4.8, 4.5, 0, 0.55, true);
+    oval(1.2, -6.5, 2.6, 3.1, 0.25, 0.52, true);
+    if (o.sil === undefined) oval(1.3, -6.4, 1.5, 2, 0.25, 0.88, false);
+    oval(8.2 + sn, -0.3, 0.9, 0.8, 0, 0.12, false);
+    if (o.sil === undefined) {
+      oval(2.6, -2.6, 0.95, Math.max(0.12, 0.95 * (1 - o.blink)), 0, 0.04, false);
+      if (o.blink < 0.5) oval(2.9, -2.9, 0.3, 0.3, 0, 1, false);
+    }
+    [[11, -1.6], [11.6, 0.3], [10.6, 2.3]].forEach(function (end) {
+      g.beginPath();
+      g.moveTo(6.6 + sn, 0);
+      g.lineTo(end[0] + sn, end[1]);
+      stroke(px1, o.whisker);
+    });
+    g.restore();
+    g.restore();
+  }
+
+  function hatScene(w, h) {
+    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, ctx = kit.ctx;
+    var s = h / 100, W = w / s, dt = frameTime(), react = !still, now = performance.now() / 1000;
+    var PAGE = root.classList.contains('light') ? 1 : 0, EDGE = PAGE ? 0.02 : 0.75;
+    var T = toque, cx = W / 2, FLOOR = HAT_FLOOR;
+    T.cx = cx;
+    T.s = s;
     var p = react && local ? { x: local.x / s, y: local.y / s } : null;
-    var pv = rail.lastP && p && dt > 0 ? [(p.x - rail.lastP.x) / dt, (p.y - rail.lastP.y) / dt] : [0, 0];
-    rail.lastP = p;
-    rail.hover = -1;
+    T.hover = !!p && overHat(p.x, p.y);
+    banner.classList.toggle('link', T.hover);
+    if (T.hover) T.light = p;
 
-    rail.tickets.forEach(function (tk, i) {
-      // Sliding in along the rail, one after another; the stop sets it swinging.
-      var k = Math.max(0, Math.min(1, (age - i * 0.22) / 0.8)), ease = 1 - Math.pow(1 - k, 3);
-      tk.x = x0 + i * GAP + (1 - ease) * (W - x0 + 20);
-      if (k === 1 && !tk.landed) {
-        tk.landed = true;
-        tk.vs += 1.6;
+    // The hat on a spring: it lifts with a lean, lands with a bounce, and
+    // hops now and then while the rat shifts under it.
+    var target = T.open ? 1 : 0, lean = T.open ? -0.14 : 0;
+    if (still) {
+      T.lift = target;
+      T.tilt = lean;
+      T.vl = T.vt = T.lit = 0;
+    } else {
+      var hop = Math.floor(now / 2.7);
+      if (hop !== T.hop) {
+        if (T.hop >= 0 && !T.open && T.lift < 0.02 && hash(hop, 17) < 0.35) {
+          T.vl += 0.35;
+          T.vt += (hash(hop, 5) - 0.5) * 0.8;
+        }
+        T.hop = hop;
       }
-      var over = p && Math.abs(p.x - tk.x) < TW / 2 && p.y > RAIL && p.y < RAIL + TH;
-      if (over) {
-        if (tk.order && tk.order.href) rail.hover = i;
-        // Brushing past: sideways pushes the swing and twists it, up and down tilts it.
-        tk.vs -= pv[0] * 0.0015;
-        tk.vt += pv[0] * 0.0012;
-        tk.vf += pv[1] * 0.0012;
+      T.vl += (70 * (target - T.lift) - 10 * T.vl) * dt;
+      T.lift += T.vl * dt;
+      if (T.lift < 0 && T.vl < 0) {
+        T.lift = 0;
+        T.vl *= -0.3;
       }
-      var lifted = rail.hover === i ? 1 : 0;
-      tk.lift = (tk.lift || 0) + (lifted - (tk.lift || 0)) * (1 - Math.pow(0.001, dt));
-      tk.vs += (-10 * tk.sw - 1.8 * tk.vs) * dt;
-      tk.vt += (-14 * tk.tw - 2.4 * tk.vt) * dt;
-      tk.vf += (-12 * (tk.fw + tk.lift * 0.35) - 2.4 * tk.vf) * dt;
-      tk.sw = Math.max(-0.6, Math.min(0.6, tk.sw + tk.vs * dt));
-      tk.tw = Math.max(-1.1, Math.min(1.1, tk.tw + tk.vt * dt));
-      tk.fw = Math.max(-0.8, Math.min(0.8, tk.fw + tk.vf * dt));
-    });
-    banner.classList.toggle('link', rail.hover >= 0);
+      T.vt += (50 * (lean - T.tilt) - 6 * T.vt - 3 * T.vl) * dt;
+      T.tilt += T.vt * dt;
+      T.lit += ((T.hover && !T.open ? 1 : 0) - T.lit) * (1 - Math.pow(0.003, dt));
+    }
 
-    // ---- tickets: swing (in the screen plane), twist (about their own
-    // vertical), tilt (about the rail); each paper is shaded by how it faces ----
-    rail.tickets.forEach(function (tk, i) {
-      var cs = Math.cos(tk.sw), sn = Math.sin(tk.sw), cw = Math.cos(tk.tw), cf = Math.cos(tk.fw);
-      var a = cs * cw, b = sn * cw, c = -sn * cf, d = cs * cf;
-      var hx = tk.x * s, hy = (RAIL - 2 - tk.lift * 2) * s, tw = TW * s, th = TH * s;
-      pin.hot = true;
-      pin.x = Math.round(hx);
-      pin.y = 0;
-      pen.setTransform(a, b, c, d, hx - (a * tw) / 2, hy - (b * tw) / 2);
-      pen.beginPath();
-      pen.moveTo(0, 0);
-      pen.lineTo(tw, 0);
-      for (var z = 0; z <= 8; z++) pen.lineTo(tw - (z * tw) / 8, th - (z % 2 ? 0 : 3 * s));
-      pen.closePath();
-      pen.fillStyle = rgb(1);
-      pen.fill();
-      ctx.save();
-      ctx.clip();
-      ctx.drawImage(tk.art, 0, 0);
-      var shade = 0.3 * (1 - Math.cos(tk.tw) * cf);
-      ctx.globalAlpha = Math.min(0.6, shade);
-      ctx.fillStyle = rgb(0);
-      ctx.fillRect(0, 0, tw, th);
-      ctx.restore();
-      pen.strokeStyle = rgb(EDGE);
-      pen.lineWidth = 1;
-      pen.stroke();
-      pen.setTransform(1, 0, 0, 1, 0, 0);
-    });
+    // The rat: shuffling under the hat, turned towards the light or the pointer.
+    var ratX = cx + (T.open ? 0 : Math.sin(now * 0.5) * 1.5 * (1 - T.lift));
+    var eye = p || T.light, headY = FLOOR - 27;
+    if (eye && Math.abs(eye.x - ratX) > 2) T.face += ((eye.x < ratX ? -1 : 1) - T.face) * (1 - Math.pow(1e-4, dt));
+    var look = eye ? Math.max(-0.5, Math.min(0.5, Math.atan2(eye.y - headY, Math.abs(eye.x - ratX)))) * 0.6 : 0;
+    var curious = T.open || T.lit > 0.1;
+    var rat = {
+      sc: 0.95,
+      face: Math.abs(T.face) < 0.08 ? 0.08 * Math.sign(T.face || 1) : T.face,
+      look: look,
+      breath: 1 + 0.015 * Math.sin(now * 3),
+      sniff: curious ? Math.max(0, Math.sin(now * 19)) * 0.35 : 0,
+      tail: Math.sin(now * 1.3) * 1.5,
+      blink: (now % 3.7) < 0.14 ? 1 : 0,
+      whisker: PAGE ? 0.25 : 0.85
+    };
 
-    // ---- the rail: brushed steel on brackets, a ball holding each ticket ----
+    // ---- counter, its shadow, and the lamp's spill on a dark page ----
     pin.hot = false;
-    pin.x = 0;
-    var rx0 = Math.min(x0, W * 0.12) - 18, rx1 = Math.max(x0 + span, W * 0.88) + 18;
-    poly([[rx0 - 3, RAIL - 9], [rx0 + 3, RAIL - 9], [rx0 + 3, RAIL + 2], [rx0 - 3, RAIL + 2]], 0.3, EDGE);
-    poly([[rx1 - 3, RAIL - 9], [rx1 + 3, RAIL - 9], [rx1 + 3, RAIL + 2], [rx1 - 3, RAIL + 2]], 0.3, EDGE);
-    kit.shade([[rx0, RAIL - 4], [rx1, RAIL - 4], [rx1, RAIL + 2], [rx0, RAIL + 2]], [0, RAIL - 4], [0, RAIL + 2],
-      [[0, 0.98], [0.3, 0.7], [0.65, 0.4], [1, 0.12]], EDGE);
-    line(rx0, RAIL + 1.6, rx1, RAIL + 1.6, 0.6, 0.05);
-    rail.tickets.forEach(function (tk) {
+    pin.x = pin.y = 0;
+    kit.line(cx - Math.min(W * 0.4, 60), FLOOR + 0.3, cx + Math.min(W * 0.4, 60), FLOOR + 0.3, 0.5, EDGE);
+    if (PAGE) {
+      pen.fillStyle = rgb(0.62);
+      pen.beginPath();
+      pen.ellipse(cx * s, (FLOOR + 1.2) * s, 21 * (1 - T.lift * 0.35) * s, 1.6 * s, 0, 0, Math.PI * 2);
+      pen.fill();
+    }
+    if (T.lit > 0.01 && T.light && !PAGE) {
+      var spill = ctx.createRadialGradient(T.light.x * s, T.light.y * s, 0, T.light.x * s, T.light.y * s, 32 * s);
+      spill.addColorStop(0, 'rgba(255,255,255,' + 0.3 * T.lit + ')');
+      spill.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = spill;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // ---- the rat, drawn only once the hat is off the counter ----
+    if (T.lift > 0.01) {
       pin.hot = true;
-      pin.x = Math.round(tk.x * s);
-      dot(tk.x, RAIL + 0.5, 2.2, EDGE);
-      dot(tk.x, RAIL + 0.5, 1.7, 0.75);
-      dot(tk.x - 0.6, RAIL - 0.1, 0.6, 1);
+      pin.x = Math.round(ratX * s);
+      pin.y = Math.round(FLOOR * s);
+      drawRat(pen, ratX, FLOOR, s, rat, EDGE);
+    }
+
+    // ---- the toque. Dithered, an outline alone says little, so the cloth is
+    // told by its shading: a fluted crown of lit and shaded pleats, a band
+    // rounding at both edges, and a puff that overhangs it, gathered into
+    // folds and casting a shadow on the pleats beneath. ----
+    var hy = FLOOR - T.lift * HAT_LIFT, lw = 1 / s;
+    function place(g) {
+      g.translate(cx * s, hy * s);
+      g.rotate(T.tilt);
+      g.scale(s, s);
+    }
+    pin.hot = true;
+    pin.x = Math.round(cx * s);
+    pin.y = Math.round(hy * s);
+    pen.save();
+    place(pen);
+    function across(a, b, stops) {
+      var g = ctx.createLinearGradient(a, 0, b, 0);
+      stops.forEach(function (st) { g.addColorStop(st[0], rgb(st[1])); });
+      return g;
+    }
+    function rimmed(width) {
+      pen.strokeStyle = rgb(EDGE);
+      pen.lineWidth = width || lw;
+      pen.stroke();
+    }
+    // Crown: each pleat lit on its left and shaded on its right, and the whole
+    // row lit from the upper left like a cylinder.
+    pen.beginPath();
+    pen.moveTo(-CROWN, -30);
+    pen.lineTo(CROWN, -30);
+    pen.lineTo(BAND, -8);
+    pen.lineTo(-BAND, -8);
+    pen.closePath();
+    rimmed();
+    for (var i = 0; i < PLEATS; i++) {
+      var u0 = i / PLEATS, u1 = (i + 1) / PLEATS, mid = (u0 + u1) - 1;
+      var f = Math.max(0.45, 1 - 0.6 * Math.pow(mid + 0.3, 2));
+      var t0 = -CROWN + 2 * CROWN * u0, t1 = -CROWN + 2 * CROWN * u1, b0 = -BAND + 2 * BAND * u0, b1 = -BAND + 2 * BAND * u1;
+      pen.beginPath();
+      pen.moveTo(t0, -30);
+      pen.lineTo(t1, -30);
+      pen.lineTo(b1, -8);
+      pen.lineTo(b0, -8);
+      pen.closePath();
+      pen.fillStyle = across((t0 + b0) / 2, (t1 + b1) / 2, [[0, 0.62 * f], [0.4, f], [0.75, 0.88 * f], [1, 0.5 * f]]);
+      pen.fill();
+    }
+    // The puff's shadow on the top of the pleats.
+    var under = ctx.createLinearGradient(0, -30, 0, -22);
+    under.addColorStop(0, 'rgba(0,0,0,0.55)');
+    under.addColorStop(1, 'rgba(0,0,0,0)');
+    pen.beginPath();
+    pen.moveTo(-CROWN, -30);
+    pen.lineTo(CROWN, -30);
+    pen.lineTo(CROWN - 0.9, -22);
+    pen.lineTo(-CROWN + 0.9, -22);
+    pen.closePath();
+    pen.fillStyle = under;
+    pen.fill();
+    // Band: a darker strip, seamed top and bottom, curving round the head.
+    pen.beginPath();
+    pen.moveTo(-BAND, -8);
+    pen.quadraticCurveTo(0, -6.4, BAND, -8);
+    pen.lineTo(BAND, 0);
+    pen.quadraticCurveTo(0, 1.6, -BAND, 0);
+    pen.closePath();
+    pen.fillStyle = across(-BAND, BAND, [[0, 0.42], [0.28, 0.86], [0.55, 0.78], [1, 0.36]]);
+    pen.fill();
+    rimmed();
+    pen.strokeStyle = rgb(0.4);
+    pen.lineWidth = 0.45;
+    pen.beginPath();
+    pen.moveTo(-BAND + 0.6, -6.4);
+    pen.quadraticCurveTo(0, -4.8, BAND - 0.6, -6.4);
+    pen.stroke();
+    // Puff: its outline first, thick, then the lobes filled over it, so only
+    // the outside edge of the cloud is rimmed and the lobes merge into one.
+    PUFFS.forEach(function (c) {
+      pen.beginPath();
+      pen.arc(c[0], c[1], c[2], 0, Math.PI * 2);
+      rimmed(lw * 2);
     });
+    var dome = ctx.createRadialGradient(-7, -50, 0, -7, -50, 32);
+    dome.addColorStop(0, rgb(1));
+    dome.addColorStop(0.45, rgb(0.93));
+    dome.addColorStop(0.8, rgb(0.66));
+    dome.addColorStop(1, rgb(0.45));
+    PUFFS.forEach(function (c) {
+      pen.beginPath();
+      pen.arc(c[0], c[1], c[2], 0, Math.PI * 2);
+      pen.fillStyle = dome;
+      pen.fill();
+    });
+    // Folds: the cloth gathered into the band, fanning up and out across the puff.
+    pen.lineCap = 'round';
+    FOLDS.forEach(function (fd) {
+      pen.beginPath();
+      pen.moveTo(fd[0], fd[1]);
+      pen.quadraticCurveTo(fd[2], fd[3], fd[4], fd[5]);
+      pen.strokeStyle = rgb(0.38);
+      pen.lineWidth = 0.7;
+      pen.stroke();
+      pen.beginPath();
+      pen.moveTo(fd[0] - 0.8, fd[1]);
+      pen.quadraticCurveTo(fd[2] - 0.8, fd[3], fd[4] - 0.8, fd[5]);
+      pen.strokeStyle = rgb(1);
+      pen.lineWidth = 0.5;
+      pen.stroke();
+    });
+    pen.lineCap = 'butt';
+    pen.restore();
+
+    // ---- lamplight: the cloth glows round the pointer and the rat's shadow
+    // falls on it, away from the light and softened by a wider faint copy.
+    // Painted only on the picture, so the hat keeps its dither pin. ----
+    if (T.lit > 0.01 && T.light) {
+      var dx = T.light.x - cx, dy = T.light.y - hy, ct = Math.cos(T.tilt), st = Math.sin(T.tilt);
+      var lx = dx * ct + dy * st, ly = -dx * st + dy * ct;
+      ctx.save();
+      place(ctx);
+      hatPath(ctx);
+      ctx.clip();
+      var glow = ctx.createRadialGradient(lx, ly, 0, lx, ly, 36);
+      glow.addColorStop(0, rgb(1));
+      glow.addColorStop(0.35, rgb(0.86));
+      glow.addColorStop(1, rgb(0.5));
+      ctx.globalAlpha = T.lit * 0.9;
+      ctx.fillStyle = glow;
+      ctx.fillRect(-30, -70, 60, 80);
+      var rx = ratX - cx, ox = Math.max(-5, Math.min(5, (rx - lx) * 0.15)), oy = Math.max(-3, Math.min(3, (-14 - ly) * 0.08));
+      [[1.12, 0.35], [1.04, 0.9]].forEach(function (pass) {
+        ctx.globalAlpha = T.lit * pass[1];
+        drawRat(ctx, rx + ox, oy, 1, Object.assign({}, rat, { sc: rat.sc * pass[0], sil: 0.06, whisker: 0.06 }), EDGE);
+      });
+      ctx.restore();
+    }
     pin.hot = false;
     pin.x = pin.y = 0;
     return kit.read();
@@ -1168,7 +1165,7 @@
   function toWorld(m, v) { return [vdot(m[0], v), vdot(m[1], v), vdot(m[2], v)]; }
 
   function coffeeScene(w, h, t, ox, oy) {
-    var dt = frameTime(), react = state.parallax && !still;
+    var dt = frameTime(), react = !still;
     var PAGE = root.classList.contains('light') ? 1 : 0;
 
     // The cup springs towards the pointer with a little overshoot.
@@ -1315,101 +1312,26 @@
 
   function drawBanner() {
     var view = pictureView();
-    var foot = view === 'almond';
-    if (view !== 'pen' || !state.sky) revealSite(false);
-    if (!state.sky || (state.scene === 'section' && !view)) {
-      if (banner) banner.remove();
-      banner = null;
-      document.body.classList.remove('lab-foot');
-      return;
-    }
+    if (view !== 'pen') revealSite(false);
+    if (!view) return;
     // The almond tree grows at the foot of the page; everything else heads it.
-    if (banner && banner.classList.contains('foot') !== foot) {
-      banner.remove();
-      banner = null;
-    }
     if (!banner) {
       banner = document.createElement('canvas');
-      banner.id = 'lab-sky';
+      banner.id = 'picture';
+      banner.className = view;
       banner.setAttribute('aria-hidden', 'true');
-      if (foot) {
-        banner.classList.add('foot');
+      if (view === 'almond') {
+        document.body.classList.add('picture-foot');
         document.body.append(banner);
       } else {
-        if (document.querySelector('.name')) banner.classList.add('home');
         document.body.insertBefore(banner, document.body.firstChild);
       }
     }
-    document.body.classList.toggle('lab-foot', foot);
-    var picture = !!SCENE_OF[view];
-    banner.classList.toggle('picture', picture);
-    banner.classList.toggle('tall', view === 'coffee' || view === 'rail');
-    if (view !== 'rail') banner.classList.remove('link');
-    var w = Math.ceil(banner.clientWidth / state.px);
-    var h = Math.ceil(banner.clientHeight / state.px);
-    var react = state.parallax && !still;
-    var ox = react ? pointer.x - 0.5 : 0, oy = react ? pointer.y - 0.5 : 0;
-    var c = colours();
-    if (picture) {
-      // Pictures: bright stays light in both themes; the page shows through.
-      var pic = SCENE_OF[view](w, h, clock, ox, oy);
-      paint(banner, dither(pic.lum, w, h, pic.mask), w, h, c.light, c.dark, dither(pic.alpha, w, h));
-      return;
-    }
-    var lum = state.scene === 'pond' ? pondScene(w, h)
-      : state.scene === 'globe' ? globe(w, h, clock, ox, oy)
-      : sky(w, h, clock / 40, ox, oy);
-    paint(banner, dither(lum, w, h), w, h, c.ink, c.bg);
-  }
-
-  // ---- cursor trail: energy stamped by the pointer, decaying through the dither ----
-
-  var trail = null, lastPoint = null;
-
-  function trailGrid() {
-    var w = Math.ceil(innerWidth / state.px), h = Math.ceil(innerHeight / state.px);
-    if (trail && trail.w === w && trail.h === h) return trail;
-    if (!trail) {
-      var canvas = document.createElement('canvas');
-      canvas.id = 'lab-trail';
-      canvas.setAttribute('aria-hidden', 'true');
-      document.body.insertBefore(canvas, document.body.firstChild);
-      trail = { canvas: canvas };
-    }
-    trail.w = w;
-    trail.h = h;
-    trail.e = new Float32Array(w * h);
-    return trail;
-  }
-
-  function stamp(x0, y0, x1, y1) {
-    var g = trailGrid(), r = 7, steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 2));
-    for (var s = 0; s <= steps; s++) {
-      var gx = (x0 + ((x1 - x0) * s) / steps) / state.px, gy = (y0 + ((y1 - y0) * s) / steps) / state.px;
-      for (var y = Math.max(0, Math.floor(gy - r)); y < Math.min(g.h, gy + r); y++) {
-        for (var x = Math.max(0, Math.floor(gx - r)); x < Math.min(g.w, gx + r); x++) {
-          var d = Math.hypot(x - gx, y - gy);
-          if (d < r) g.e[y * g.w + x] = Math.min(0.6, g.e[y * g.w + x] + (0.3 * (1 - d / r)) / Math.sqrt(steps));
-        }
-      }
-    }
-  }
-
-  function stepTrail() {
-    if (!state.trail || still) {
-      if (trail) trail.canvas.remove();
-      trail = null;
-      return false;
-    }
-    if (!trail) return false;
-    var e = trail.e, live = false;
-    for (var i = 0; i < e.length; i++) {
-      if (e[i] === 0) continue;
-      e[i] = e[i] < 0.01 ? 0 : e[i] * 0.94;
-      live = true;
-    }
-    paint(trail.canvas, dither(e, trail.w, trail.h), trail.w, trail.h, colours().ink, null);
-    return live;
+    var w = Math.ceil(banner.clientWidth / PX), h = Math.ceil(banner.clientHeight / PX);
+    var ox = still ? 0 : pointer.x - 0.5, oy = still ? 0 : pointer.y - 0.5;
+    var c = colours(), pic = SCENE_OF[view](w, h, clock, ox, oy);
+    // Bright stays light in both themes; the page shows through where nothing is drawn.
+    paint(banner, dither(pic.lum, w, h, pic.mask), w, h, c.light, c.dark, dither(pic.alpha, w, h));
   }
 
   // ---- one loop for everything that moves ----
@@ -1419,21 +1341,16 @@
   function loop(now) {
     pointer.x += (pointer.tx - pointer.x) * 0.08;
     pointer.y += (pointer.ty - pointer.y) * 0.08;
-    var settling = Math.abs(pointer.tx - pointer.x) + Math.abs(pointer.ty - pointer.y) > 0.002;
-    var timed = state.scene !== 'sky' || state.drift;
-    var busy = state.sky && !still && !!pictureView() && (timed || (state.parallax && settling));
-    if (busy && now - lastBanner > (state.scene === 'sky' ? 50 : 33)) {
-      if (timed) clock = now / 1000;
+    if (now - lastBanner > 33) {
+      clock = now / 1000;
       lastBanner = now;
       drawBanner();
     }
-    var trailing = stepTrail();
-    if (busy || trailing) requestAnimationFrame(loop);
-    else looping = false;
+    requestAnimationFrame(loop);
   }
 
   function wake() {
-    if (looping) return;
+    if (looping || still || !pictureView()) return;
     looping = true;
     requestAnimationFrame(loop);
   }
@@ -1441,229 +1358,36 @@
   addEventListener('pointermove', function (event) {
     pointer.tx = event.clientX / innerWidth;
     pointer.ty = event.clientY / innerHeight;
-    if (state.trail && !still) {
-      var from = lastPoint || { x: event.clientX, y: event.clientY };
-      stamp(from.x, from.y, event.clientX, event.clientY);
-    }
     local = null;
-    if (state.sky && banner) {
+    if (banner) {
       var rect = banner.getBoundingClientRect();
       if (event.clientY >= rect.top && event.clientY < rect.bottom) {
-        local = { x: (event.clientX - rect.left) / state.px, y: (event.clientY - rect.top) / state.px };
-        if (state.scene === 'pond' && pond) splash(local.x, local.y, 4, 3);
+        local = { x: (event.clientX - rect.left) / PX, y: (event.clientY - rect.top) / PX };
       }
     }
-    lastPoint = { x: event.clientX, y: event.clientY };
-    wake();
   }, { passive: true });
 
-  // A ticket under the pointer opens its recipe.
+  // A click on the chef's hat lifts it or puts it back. Hit-tested here rather
+  // than from the hover, so a tap works where there was no pointer before it.
   document.addEventListener('click', function (event) {
-    if (event.target !== banner || !rail || rail.hover < 0) return;
-    location.href = rail.tickets[rail.hover].order.href;
+    if (event.target !== banner || pictureView() !== 'hat') return;
+    var rect = banner.getBoundingClientRect(), u = toque.s * PX;
+    if (!overHat((event.clientX - rect.left) / u, (event.clientY - rect.top) / u)) return;
+    toque.open = !toque.open;
+    if (still) drawBanner();
   });
 
-  root.addEventListener('pointerleave', function () {
-    lastPoint = null;
-    local = null;
-  });
-
-  // ---- dithered title ----
-
-  function drawTitle() {
-    var el = document.querySelector('.name');
-    if (!el) return;
-    if (!state.title) {
-      el.classList.remove('lab-dithered');
-      el.style.backgroundImage = '';
-      return;
-    }
-    var w = 64, h = Math.max(1, Math.ceil(el.offsetHeight / state.px));
-    var lum = new Float32Array(w * h);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) lum[y * w + x] = 1 - 0.62 * (y / h);
-    }
-    var canvas = document.createElement('canvas');
-    paint(canvas, dither(lum, w, h), w, h, colours().ink, null);
-    el.style.backgroundImage = 'url(' + canvas.toDataURL() + ')';
-    el.style.backgroundSize = w * state.px + 'px ' + h * state.px + 'px';
-    el.classList.add('lab-dithered');
-  }
-
-  // ---- dithered images ----
-
-  function drawImages() {
-    document.querySelectorAll('canvas.lab-img').forEach(function (c) { c.remove(); });
-    document.querySelectorAll('main img').forEach(function (img) {
-      img.classList.remove('lab-hidden');
-      if (!state.images) return;
-      if (!img.complete) {
-        img.addEventListener('load', drawImages, { once: true });
-        return;
-      }
-      var cw = img.clientWidth, ch = img.clientHeight;
-      var w = Math.max(1, Math.round(cw / state.px)), h = Math.max(1, Math.round(ch / state.px));
-      var canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
-      canvas.width = w;
-      canvas.height = h;
-      ctx.drawImage(img, 0, 0, w, h);
-      var src = ctx.getImageData(0, 0, w, h).data, lum = new Float32Array(w * h);
-      for (var i = 0; i < lum.length; i++) {
-        var v = brightness([src[i * 4], src[i * 4 + 1], src[i * 4 + 2]]) / 255;
-        lum[i] = Math.min(1, Math.max(0, (v - 0.5) * 1.15 + 0.5));
-      }
-      var c = colours();
-      paint(canvas, dither(lum, w, h), w, h, c.light, c.dark);
-      canvas.className = 'lab-img';
-      canvas.title = 'Click to toggle the original';
-      canvas.style.width = cw + 'px';
-      canvas.style.height = ch + 'px';
-      canvas.addEventListener('click', function () { flip(img, canvas); });
-      img.addEventListener('click', function () { flip(img, canvas); }, { once: true });
-      img.after(canvas);
-      img.classList.add('lab-hidden');
-    });
-  }
-
-  function flip(img, canvas) {
-    var showOriginal = !img.classList.toggle('lab-hidden');
-    canvas.classList.toggle('lab-hidden', showOriginal);
-    if (showOriginal) img.addEventListener('click', function () { flip(img, canvas); }, { once: true });
-  }
-
-  function redraw() {
-    drawBanner();
-    drawTitle();
-    drawImages();
-    wake();
-  }
-
-  // ---- dissolve theme switch ----
-
-  var passing = false;
-  document.addEventListener('click', function (event) {
-    if (passing || !state.dissolve || !document.startViewTransition) return;
-    var button = event.target.closest('#theme');
-    if (!button || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    event.stopPropagation();
-    document.startViewTransition(function () {
-      passing = true;
-      button.click();
-      passing = false;
-    });
-  }, true);
-
-  // ---- panel ----
-
-  var SCENES = [
-    ['section', 'By section'],
-    ['almond', 'Almond Blossom (Van Gogh)'],
-    ['coffee', 'Coffee'],
-    ['pen', 'Fountain pen'],
-    ['rail', 'Ticket rail'],
-    ['sky', 'Sea and sky'],
-    ['pond', 'Pond'],
-    ['globe', 'Globe']
-  ];
-  var TIME_OPTIONS = [
-    ['auto', 'Your clock'],
-    ['dawn', 'Dawn'],
-    ['noon', 'Noon'],
-    ['dusk', 'Dusk'],
-    ['night', 'Night']
-  ];
-  var ALGOS = [
-    ['obra', 'Obra Dinn (blue noise + Bayer)'],
-    ['blue', 'Blue noise'],
-    ['bayer8', 'Bayer 8×8'],
-    ['bayer4', 'Bayer 4×4'],
-    ['atkinson', 'Atkinson'],
-    ['floyd', 'Floyd–Steinberg'],
-    ['noise', 'White noise']
-  ];
-  var CHECKS = [
-    ['bits', '1-bit details'],
-    ['sky', 'Banner scene'],
-    ['parallax', 'Mouse reaction'],
-    ['drift', 'Drifting clouds'],
-    ['trail', 'Cursor trail'],
-    ['title', 'Dithered name'],
-    ['images', 'Dither images'],
-    ['dissolve', 'Dissolve theme switch']
-  ];
-
-  function select(key, label, options) {
-    var wrap = document.createElement('label'), el = document.createElement('select');
-    wrap.textContent = label;
-    options.forEach(function (o) {
-      var opt = new Option(o[1], o[0]);
-      opt.selected = String(state[key]) === String(o[0]);
-      el.add(opt);
-    });
-    el.addEventListener('change', function () {
-      state[key] = key === 'px' ? Number(el.value) : el.value;
-      save();
-      apply();
-      redraw();
-    });
-    wrap.append(el);
-    return wrap;
-  }
-
-  function check(key, label) {
-    var wrap = document.createElement('label'), el = document.createElement('input');
-    el.type = 'checkbox';
-    el.checked = !!state[key];
-    el.addEventListener('change', function () {
-      state[key] = el.checked;
-      save();
-      apply();
-    });
-    wrap.append(label, el);
-    return wrap;
-  }
-
-  function panel() {
-    var details = document.createElement('details'), summary = document.createElement('summary');
-    var form = document.createElement('form'), reset = document.createElement('button');
-    details.id = 'lab';
-    summary.textContent = 'Dither lab';
-    form.append(
-      select('scene', 'Scene', SCENES),
-      select('time', 'Time', TIME_OPTIONS),
-      select('algo', 'Dither', ALGOS),
-      select('px', 'Pixel', [[1, '1px'], [2, '2px'], [3, '3px'], [4, '4px']])
-    );
-    CHECKS.forEach(function (c) { form.append(check(c[0], c[1])); });
-    reset.type = 'button';
-    reset.textContent = 'Reset';
-    reset.addEventListener('click', function () {
-      state = Object.assign({}, defaults);
-      save();
-      apply();
-      details.replaceWith(panel());
-      document.getElementById('lab').open = true;
-    });
-    form.append(reset);
-    form.addEventListener('submit', function (e) { e.preventDefault(); });
-    details.append(summary, form);
-    // nav.js listens on document; keep panel keystrokes from navigating away.
-    details.addEventListener('keydown', function (e) { e.stopPropagation(); });
-    return details;
-  }
+  root.addEventListener('pointerleave', function () { local = null; });
 
   document.addEventListener('DOMContentLoaded', function () {
-    document.body.append(panel());
-    redraw();
-    // Theme, flags and pixel size all live on <html>; any change redraws.
-    new MutationObserver(redraw).observe(root, {
-      attributes: true,
-      attributeFilter: ['class', 'style']
-    });
+    drawBanner();
+    wake();
+    // The theme lives on <html>; a switch repaints in the other colours.
+    new MutationObserver(drawBanner).observe(root, { attributes: true, attributeFilter: ['class'] });
     var resized;
     addEventListener('resize', function () {
       clearTimeout(resized);
-      resized = setTimeout(redraw, 150);
+      resized = setTimeout(drawBanner, 150);
     });
   });
 })();
