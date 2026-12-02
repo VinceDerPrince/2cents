@@ -56,7 +56,7 @@
       var d = g.getImageData(0, 0, 128, 128).data;
       BLUE = new Float32Array(128 * 128);
       for (var i = 0; i < BLUE.length; i++) BLUE[i] = (d[i * 4] + 0.5) / 256;
-      if (document.readyState !== 'loading') drawBanner();
+      if (document.readyState !== 'loading') refresh();
     };
     img.src = '/static/bluenoise.png';
   })();
@@ -82,12 +82,17 @@
     return out;
   }
 
-  // Paints bits onto a canvas: 1 -> on, 0 -> off (null means transparent).
-  // Where `cover` is given, its 0s are transparent too.
-  function paint(canvas, bits, w, h, on, off, cover) {
-    canvas.width = w;
-    canvas.height = h;
-    var ctx = canvas.getContext('2d'), img = ctx.createImageData(w, h), d = img.data;
+  // Paints bits onto a w×h canvas: 1 -> on, 0 -> off, and 0s in `cover` stay
+  // transparent. The bits may cover only a strip `bw` wide starting at column
+  // x0; the rest of the canvas is left empty.
+  var paintedAt = -1;
+  function paint(canvas, w, h, x0, bw, bits, on, off, cover) {
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      paintedAt = -1;
+    }
+    var ctx = canvas.getContext('2d'), img = ctx.createImageData(bw, h), d = img.data;
     for (var i = 0; i < bits.length; i++) {
       var c = bits[i] ? on : off;
       if (!c || (cover && !cover[i])) continue;
@@ -96,7 +101,9 @@
       d[i * 4 + 2] = c[2];
       d[i * 4 + 3] = 255;
     }
-    ctx.putImageData(img, 0, 0);
+    if (paintedAt !== x0) ctx.clearRect(0, 0, w, h);
+    paintedAt = x0;
+    ctx.putImageData(img, x0, 0);
   }
 
   // ---- noise ----
@@ -116,6 +123,10 @@
   // Each returns lum plus alpha; uncovered pixels stay transparent.
 
   var PICTURES = { '': 'almond', work: 'coffee', text: 'pen', food: 'hat' };
+  // The cup and the hat stand in the middle of the banner, so only a strip that
+  // wide (in canvas heights) is drawn, dithered and painted. The tree reaches
+  // in from the edges and the pen goes wherever the pointer does: full width.
+  var STRIP = { coffee: 1.3, hat: 1.9 };
   var SCENE_OF = { almond: almondScene, coffee: coffeeScene, pen: penScene, hat: hatScene };
 
   function pictureView() {
@@ -125,6 +136,14 @@
   var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   var pointer = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
   var stage = null, maskStage = null, local = null, lastFrame = 0;
+
+  // Canvas pixels per u for a picture drawn as if 100 u were `rem` tall. The
+  // pen and the hat keep their size this way while their banners are cut down
+  // to fit them, so the picture sits the same distance from the page on every
+  // section.
+  function unit(rem) {
+    return (parseFloat(getComputedStyle(root).fontSize) * rem) / PX / 100;
+  }
 
   function rgb(v) {
     var c = Math.round(Math.max(0, Math.min(1, v)) * 255);
@@ -190,7 +209,11 @@
         bestCost = cost;
       }
     }
-    return { W: W, day: day.toDateString(), segs: best.segs, blooms: best.blooms };
+    // Grown: the last branch is out and the last blossom open.
+    var grown = 0;
+    best.segs.forEach(function (sg) { grown = Math.max(grown, sg.born + sg.dur); });
+    best.blooms.forEach(function (bl) { grown = Math.max(grown, bl.born + 0.8); });
+    return { W: W, day: day.toDateString(), segs: best.segs, blooms: best.blooms, grown: grown };
   }
 
   // As in the painting: long gnarled branches entering from the bottom and
@@ -329,7 +352,7 @@
   // a mask, coloured with an id into `pins` (the offset that pins the dither
   // pattern to it, and whether it is an object of interest). Ids sit 16 levels
   // apart, because antialiased blending drifts a colour by a level or two.
-  function canvasKit(w, h) {
+  function canvasKit(w, h, scale) {
     if (!stage) stage = document.createElement('canvas');
     if (!maskStage) maskStage = document.createElement('canvas');
     [stage, maskStage].forEach(function (c) {
@@ -369,8 +392,8 @@
         return true;
       }
     });
-    // Drawing helpers, in u (100 u = canvas height).
-    var s = h / 100;
+    // Drawing helpers, in u: 100 u = canvas height unless the scene sets its own scale.
+    var s = scale || h / 100;
     function trace(pts) {
       pen.beginPath();
       pen.moveTo(pts[0][0] * s, pts[0][1] * s);
@@ -490,8 +513,9 @@
       ];
     }
 
-    // Petals shaken loose, more in a stronger wind; they ride it, then tumble down.
-    if (petals.length < 40 && Math.random() < dt * (0.3 + windLevel * 8)) {
+    // Petals shaken loose by the wind, more the stronger it blows; they ride it,
+    // then tumble down. In still air none fall, so the tree can come to rest.
+    if (petals.length < 40 && windLevel > 0.05 && Math.random() < dt * (0.3 + windLevel * 8)) {
       var src = almond.blooms[Math.floor(Math.random() * almond.blooms.length)];
       if (!src.bud && age > src.born + 1) {
         petals.push({
@@ -574,160 +598,146 @@
     pen.lineCap = 'butt';
     pin.hot = false;
     pin.x = pin.y = 0;
-    return kit.read();
+    var out = kit.read();
+    out.busy = age < almond.grown || petals.length > 0 || windLevel > 0.02;
+    return out;
   }
 
-  // ---- fountain pen (Text): held by the pointer it writes where you move;
-  // left alone it signs "Vincent", replaying strokes traced from a photo of
-  // the real signature, ink pooling where the nib paused. Wet ink is Bayer,
-  // and as it dries it turns to blue noise and fades back into the page. ----
+  // ---- fountain pen (Text): it writes a line of scribbled handwriting and
+  // rests at its end. Pointed at, it lifts and writes where you move while
+  // the line fades; left alone, it goes back and writes the line again. A
+  // click lets a blot fall from the nib. Wet ink is Bayer; as it dries it
+  // turns to blue noise and fades back into the page within a few seconds. ----
 
-  // Strokes of x, y, width triples, in units of the signature's height: the
-  // centreline and ink width of the skeleton of the photographed signature.
-  var SIGNATURE = [[0.038,0.188,0.088,0.023,0.211,0.082,0.014,0.236,0.085,0.005,0.261,0.086,0.002,0.286,0.084,0.0,0.311,0.085,0.005,0.336,0.091,0.017,0.361,0.097,0.036,0.378,0.095,0.061,0.384,0.082,0.086,0.378,0.068,0.112,0.372,0.059,0.137,0.367,0.062,0.162,0.361,0.067,0.187,0.355,0.091,0.212,0.349,0.126,0.233,0.332,0.122,0.244,0.307,0.118,0.256,0.282,0.106,0.267,0.257,0.101,0.277,0.232,0.099,0.292,0.207,0.101,0.307,0.182,0.098,0.311,0.175,0.095],[0.311,0.175,0.095,0.296,0.198,0.102,0.282,0.223,0.099,0.27,0.248,0.101,0.261,0.273,0.103,0.248,0.299,0.115,0.236,0.324,0.122,0.223,0.345,0.128,0.225,0.374,0.111,0.228,0.399,0.097,0.227,0.424,0.09,0.224,0.449,0.084,0.224,0.474,0.084,0.223,0.499,0.083,0.22,0.524,0.087,0.216,0.549,0.091,0.212,0.574,0.091,0.209,0.599,0.092,0.212,0.624,0.098,0.214,0.649,0.094,0.216,0.674,0.092,0.219,0.699,0.094,0.224,0.724,0.096,0.231,0.749,0.098,0.237,0.775,0.094,0.245,0.8,0.097,0.256,0.825,0.1,0.274,0.844,0.105,0.299,0.856,0.096,0.324,0.857,0.091,0.35,0.854,0.089,0.375,0.849,0.09,0.4,0.842,0.096,0.425,0.829,0.093,0.45,0.817,0.091,0.475,0.803,0.09,0.496,0.789,0.087,0.521,0.781,0.082,0.546,0.775,0.092,0.568,0.76,0.11,0.577,0.733,0.101,0.585,0.708,0.101,0.593,0.683,0.097,0.605,0.658,0.093,0.615,0.633,0.094,0.63,0.612,0.097,0.644,0.591,0.087,0.65,0.566,0.076,0.654,0.541,0.077,0.66,0.516,0.076,0.665,0.491,0.074,0.674,0.466,0.081,0.682,0.441,0.081,0.691,0.415,0.081,0.704,0.39,0.088,0.722,0.37,0.099,0.74,0.349,0.11,0.735,0.324,0.093,0.734,0.299,0.084,0.735,0.273,0.081,0.739,0.248,0.073,0.742,0.223,0.069,0.746,0.198,0.068,0.755,0.173,0.08,0.766,0.148,0.088,0.769,0.138,0.089],[0.769,0.138,0.089,0.758,0.165,0.083,0.748,0.19,0.07,0.743,0.215,0.069,0.74,0.24,0.071,0.736,0.265,0.079,0.734,0.29,0.084,0.734,0.315,0.088,0.741,0.34,0.108,0.763,0.353,0.109,0.788,0.35,0.103,0.813,0.344,0.091,0.838,0.337,0.09,0.863,0.325,0.094,0.881,0.303,0.093,0.892,0.278,0.091,0.903,0.253,0.095,0.907,0.228,0.088,0.907,0.225,0.087],[0.577,0.772,0.096,0.592,0.795,0.08,0.61,0.82,0.084,0.633,0.837,0.088,0.659,0.844,0.089,0.684,0.848,0.098,0.709,0.846,0.094,0.734,0.838,0.089,0.759,0.824,0.082,0.78,0.81,0.082,0.805,0.795,0.081,0.83,0.786,0.095,0.851,0.77,0.115,0.858,0.745,0.115,0.866,0.72,0.108,0.87,0.695,0.102,0.866,0.72,0.108,0.858,0.745,0.115,0.852,0.77,0.113,0.863,0.795,0.077,0.873,0.82,0.072,0.888,0.84,0.077,0.913,0.854,0.084,0.938,0.86,0.095,0.963,0.856,0.091,0.988,0.849,0.093,1.013,0.836,0.098,1.034,0.816,0.095,1.053,0.795,0.093,1.07,0.775,0.093,1.087,0.754,0.089,1.105,0.735,0.083,1.126,0.719,0.082,1.151,0.711,0.079,1.176,0.704,0.091,1.201,0.698,0.089,1.226,0.699,0.093,1.25,0.716,0.093,1.265,0.736,0.094,1.282,0.758,0.119,1.282,0.783,0.116,1.281,0.808,0.106,1.278,0.833,0.096,1.276,0.858,0.092,1.278,0.833,0.096,1.281,0.808,0.106,1.282,0.783,0.116,1.284,0.757,0.12,1.31,0.744,0.097,1.335,0.734,0.086,1.36,0.723,0.088,1.381,0.708,0.089,1.406,0.698,0.086,1.431,0.69,0.093,1.457,0.688,0.107,1.481,0.704,0.11,1.497,0.729,0.1,1.498,0.754,0.082,1.498,0.779,0.076,1.498,0.804,0.084,1.498,0.829,0.093,1.508,0.854,0.108,1.531,0.871,0.113,1.556,0.875,0.104,1.581,0.875,0.1,1.606,0.871,0.093,1.631,0.865,0.091,1.656,0.857,0.097,1.681,0.843,0.087,1.705,0.828,0.073,1.727,0.808,0.067,1.751,0.797,0.074,1.773,0.779,0.098,1.798,0.771,0.094,1.823,0.764,0.105,1.848,0.749,0.12,1.874,0.733,0.113,1.899,0.721,0.103,1.924,0.717,0.102,1.949,0.713,0.101,1.974,0.71,0.105,1.999,0.703,0.101,2.024,0.696,0.08,1.999,0.703,0.101,1.974,0.71,0.105,1.949,0.713,0.101,1.924,0.717,0.102,1.899,0.721,0.103,1.874,0.733,0.113,1.848,0.749,0.12,1.823,0.764,0.105,1.798,0.771,0.094,1.773,0.779,0.098,1.755,0.796,0.075,1.77,0.82,0.053,1.777,0.846,0.05,1.784,0.871,0.05,1.798,0.891,0.05,1.819,0.912,0.065,1.844,0.921,0.077,1.869,0.93,0.091,1.894,0.94,0.101,1.919,0.948,0.101,1.945,0.95,0.095,1.957,0.975,0.095,1.955,1.0,0.06,1.957,0.975,0.095,1.97,0.953,0.098,1.995,0.95,0.098,2.02,0.948,0.101,2.045,0.946,0.1,2.07,0.942,0.1,2.095,0.936,0.09,2.12,0.928,0.078,2.145,0.921,0.069,2.17,0.919,0.07,2.191,0.904,0.069,2.195,0.879,0.053,2.192,0.854,0.05,2.188,0.829,0.05,2.187,0.804,0.05,2.193,0.779,0.056,2.209,0.754,0.071,2.228,0.733,0.077,2.249,0.713,0.076,2.274,0.703,0.071,2.299,0.699,0.075,2.324,0.699,0.076,2.35,0.704,0.091,2.376,0.714,0.106,2.384,0.741,0.067,2.392,0.77,0.05,2.381,0.798,0.05,2.364,0.819,0.05,2.345,0.837,0.05,2.323,0.85,0.05,2.302,0.865,0.05,2.282,0.882,0.05,2.267,0.908,0.05,2.282,0.934,0.053,2.309,0.949,0.061,2.335,0.949,0.07,2.361,0.946,0.076,2.386,0.939,0.07,2.409,0.927,0.06,2.431,0.912,0.064,2.452,0.898,0.076,2.474,0.883,0.084,2.495,0.868,0.088,2.52,0.85,0.091,2.542,0.829,0.086,2.562,0.812,0.082,2.577,0.791,0.08,2.592,0.766,0.066,2.601,0.741,0.062,2.621,0.721,0.07,2.646,0.712,0.076,2.671,0.71,0.095,2.696,0.727,0.085,2.715,0.745,0.078,2.733,0.766,0.088,2.738,0.791,0.097,2.731,0.816,0.106,2.715,0.839,0.101,2.705,0.862,0.097,2.715,0.839,0.101,2.731,0.816,0.106,2.738,0.791,0.097,2.75,0.769,0.09,2.775,0.761,0.077,2.8,0.752,0.082,2.826,0.738,0.09,2.851,0.725,0.093,2.876,0.72,0.092,2.901,0.715,0.106,2.929,0.721,0.118,2.945,0.745,0.096,2.951,0.77,0.091,2.951,0.795,0.085,2.956,0.82,0.093,2.965,0.846,0.105,2.984,0.866,0.119,3.009,0.874,0.113,3.034,0.875,0.102,3.059,0.873,0.097,3.084,0.869,0.097,3.109,0.862,0.103,3.135,0.849,0.1,3.16,0.837,0.1,3.18,0.822,0.1,3.201,0.806,0.098,3.222,0.787,0.1,3.243,0.767,0.098,3.262,0.749,0.088,3.278,0.724,0.082,3.292,0.704,0.079,3.307,0.683,0.073,3.319,0.658,0.065,3.329,0.633,0.065,3.339,0.608,0.07,3.349,0.582,0.066,3.357,0.557,0.061,3.37,0.532,0.069,3.385,0.507,0.067,3.391,0.482,0.064,3.405,0.457,0.06,3.411,0.432,0.053,3.423,0.409,0.067,3.448,0.396,0.082,3.473,0.383,0.11,3.489,0.361,0.126,3.495,0.336,0.127,3.502,0.311,0.122,3.51,0.286,0.117,3.515,0.261,0.114,3.52,0.236,0.113,3.526,0.211,0.113,3.535,0.186,0.109,3.543,0.161,0.107,3.553,0.136,0.104,3.563,0.111,0.1,3.576,0.086,0.099,3.584,0.061,0.096,3.59,0.035,0.095,3.599,0.01,0.096,3.605,0.0,0.088],[3.605,0.0,0.088,3.593,0.023,0.096,3.587,0.048,0.095,3.581,0.073,0.097,3.57,0.098,0.1,3.559,0.123,0.102,3.547,0.148,0.107,3.539,0.173,0.107,3.531,0.198,0.111,3.523,0.223,0.113,3.517,0.248,0.116,3.513,0.273,0.115,3.506,0.299,0.12,3.498,0.324,0.124,3.493,0.349,0.125,3.488,0.374,0.124,3.501,0.399,0.09,3.509,0.424,0.067,3.513,0.449,0.05,3.51,0.474,0.05,3.504,0.499,0.062,3.495,0.524,0.073,3.497,0.549,0.063,3.501,0.574,0.053,3.509,0.599,0.05,3.519,0.624,0.05,3.526,0.649,0.055,3.536,0.677,0.07,3.554,0.695,0.066,3.573,0.716,0.066,3.592,0.737,0.076,3.593,0.762,0.073,3.586,0.787,0.065,3.575,0.812,0.065,3.556,0.831,0.058,3.531,0.844,0.054,3.506,0.854,0.059,3.481,0.867,0.088,3.46,0.884,0.111,3.456,0.912,0.106,3.456,0.923,0.103],[3.462,0.67,0.05,3.489,0.676,0.05,3.514,0.673,0.059,3.54,0.68,0.069,3.557,0.699,0.065,3.577,0.72,0.066,3.598,0.738,0.079,3.623,0.739,0.082,3.648,0.733,0.09,3.669,0.716,0.084,3.675,0.71,0.078]];
-  var SIG_ASPECT = 3.68, SIG_SPEED = 5, SIG_AIR = 0.22, SIG_LEAD = 0.5, SIG_HOLD = 0.5;
+  var quill = { x: null, y: null, lift: 1, lean: 0, ink: [], blots: [], stroke: 0, s: 1, line: null, written: 0, phase: 'write', doneAt: 0 };
+  var SCRIBBLE_SPEED = 90;
 
-  // It signs once a session. Until it has, the site link above the page is
-  // hidden; when the key cap is drawn round the V, the ink fades and the link
-  // dissolves in where it was.
-  var signedBefore = false;
-  try { signedBefore = sessionStorage.getItem('signed') === '1'; } catch (e) {}
-  var quill = { x: 30, y: 60, lift: 1, lean: 0, ink: [], stroke: 0, idle: 0, auto: 0, sig: null, signed: signedBefore || still };
-  if (!quill.signed && location.pathname.split('/')[1] === 'text') {
-    root.classList.add('unsigned');
-  }
-
-  function revealSite(dissolve) {
-    if (!root.classList.contains('unsigned')) return;
-    root.classList.remove('unsigned');
-    if (dissolve) root.classList.add('signed');
-  }
-
-  var sigPlan = null;
-  function signaturePlan() {
-    if (sigPlan) return sigPlan;
-    sigPlan = SIGNATURE.map(function (flat) {
-      var pts = [], len = 0;
-      for (var i = 0; i < flat.length; i += 3) {
-        var prev = pts[pts.length - 1];
-        if (prev) len += Math.hypot(flat[i] - prev.x, flat[i + 1] - prev.y);
-        pts.push({ x: flat[i], y: flat[i + 1], w: flat[i + 2], at: len });
+  // A line of illegible cursive: three short words of letters, each a turn of a
+  // prolate cycloid. Tall letters loop at the top (an l, a b); short ones are
+  // humps (an n, an m). Points carry their distance along the whole line, and
+  // the word they belong to, so the pen lifts between words.
+  function scribble(cx, base) {
+    var pts = [], x = 0, at = 0, R = 1.3;
+    [4, 2, 4].forEach(function (letters, word) {
+      for (var li = 0; li < letters; li++) {
+        var tall = hash(word * 13 + li, 7) < 0.35, H = tall ? 9 : 4.2, D = tall ? 3 : 1;
+        for (var j = li ? 1 : 0; j <= 12; j++) {
+          var th = Math.PI + (j / 12) * Math.PI * 2;
+          // Slanted forward, as handwriting is.
+          var up = (H * (1 + Math.cos(th))) / 2;
+          var pt = { x: x + R * (th - Math.PI) - D * Math.sin(th) + up * 0.35, y: base - up, stroke: word, t: null };
+          var prev = pts[pts.length - 1];
+          if (prev) at += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+          pt.at = at;
+          // A broad nib: heavier across its edge.
+          pt.w = prev ? 0.9 + 0.8 * Math.abs(Math.sin(Math.atan2(pt.y - prev.y, pt.x - prev.x) + 0.8)) : 1;
+          pts.push(pt);
+        }
+        x += R * Math.PI * 2;
       }
-      return { pts: pts, len: len };
+      x += 6;
     });
-    // Last, the key cap: a rounded box drawn round the V (hook, stem and the tall
-    // right arm with its curl), overshooting its start.
-    var box = [], x0 = -0.1, x1 = 0.98, y0 = 0.03, y1 = 1.0, r = 0.14, len = 0;
-    var corners = [[x1 - r, y0 + r, -Math.PI / 2], [x1 - r, y1 - r, 0], [x0 + r, y1 - r, Math.PI / 2], [x0 + r, y0 + r, Math.PI]];
-    box.push({ x: x0 + r, y: y0 });
-    corners.forEach(function (c) {
-      for (var j = 0; j <= 4; j++) {
-        var a = c[2] + (j / 4) * (Math.PI / 2);
-        box.push({ x: c[0] + Math.cos(a) * r, y: c[1] + Math.sin(a) * r });
-      }
+    // Centred on the handwriting itself: the pen overhangs to the right, the way
+    // a signature sits over a printed name.
+    var left = Infinity, right = -Infinity;
+    pts.forEach(function (p) {
+      left = Math.min(left, p.x);
+      right = Math.max(right, p.x);
     });
-    box.push({ x: x0 + r + 0.2, y: y0 + 0.015 });
-    var pts = [];
-    box.forEach(function (b, i) {
-      var prev = pts[pts.length - 1], wob = (hash(i, 41) - 0.5) * 0.015;
-      if (prev) len += Math.hypot(b.x - prev.x, b.y - prev.y);
-      pts.push({ x: b.x + wob, y: b.y + wob, w: 0.05, at: len });
-    });
-    sigPlan.push({ pts: pts, len: len });
-    return sigPlan;
+    pts.forEach(function (p) { p.x += cx - (left + right) / 2; });
+    return { pts: pts, total: at };
   }
 
-  // Where the nib is `a` along a stroke, in signature units.
-  function alongStroke(st, a) {
-    for (var i = 1; i < st.pts.length; i++) {
-      if (st.pts[i].at >= a) {
-        var p = st.pts[i - 1], q = st.pts[i], f = (a - p.at) / (q.at - p.at || 1);
-        return { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, w: p.w + (q.w - p.w) * f };
+  // Where the nib is `a` along the line, and whether it is in the air between words.
+  function alongLine(line, a) {
+    var pts = line.pts;
+    for (var i = 1; i < pts.length; i++) {
+      if (pts[i].at >= a) {
+        var p = pts[i - 1], q = pts[i], f = (a - p.at) / (q.at - p.at || 1);
+        return { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, air: p.stroke !== q.stroke };
       }
     }
-    return st.pts[st.pts.length - 1];
+    var end = pts[pts.length - 1];
+    return { x: end.x, y: end.y, air: false };
   }
 
+  // Wet, then drying, then gone: how far ink of this age has faded into the page.
+  var INK_DRY = [0.5, 1.5], INK_GONE = [2, 3.5];
+  function inkFade(age) { return 0.4 * smooth(INK_DRY[0], INK_DRY[1], age) + 0.6 * smooth(INK_GONE[0], INK_GONE[1], age); }
+
   function penScene(w, h, t) {
-    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
-    var s = h / 100, W = w / s, dt = frameTime(), react = !still, now = performance.now() / 1000;
+    var s = unit(15), kit = canvasKit(w, h, s), pen = kit.pen, pin = kit.pin, line = kit.line, dot = kit.dot, poly = kit.poly;
+    var W = w / s, base = h / s - 8, dt = frameTime(), react = !still, now = performance.now() / 1000;
     var PAGE = root.classList.contains('light') ? 1 : 0, INK = PAGE ? 0.03 : 0.97, EDGE = PAGE ? 0.02 : 0.75;
     // A black pen on a light page, a silver one on a dark page.
     var BODY = PAGE ? 0.14 : 0.5, SHINE = PAGE ? 0.62 : 0.95;
-    // The pen is busy until it has signed; after that it is yours.
-    var q = quill, held = react && local && q.signed, tx = q.x, ty = q.y, down = false, signing = false;
+    var q = quill, held = react && !!local;
+    q.s = s;
+    // The line sits low in the picture, just above the name below it.
+    if (!q.line || q.line.W !== Math.round(W) || q.line.base !== base) {
+      q.line = scribble(W / 2, base);
+      q.line.W = Math.round(W);
+      q.line.base = base;
+      if (still) {
+        q.written = q.line.total;
+        q.phase = 'rest';
+      }
+    }
+    var L = q.line, start = L.pts[0], end = L.pts[L.pts.length - 1];
+    if (q.x === null) {
+      q.x = still ? end.x : start.x;
+      q.y = still ? end.y : start.y;
+    }
 
+    // Held, it writes at the pointer, and the line it wrote turns into ordinary
+    // ink that dries and fades. Let go, it glides back lifted, writes the line
+    // again, and rests with its nib at the end.
+    var tx, ty, down, writing = false, follow = 1 - Math.pow(1e-3, dt);
     if (held) {
-      q.idle = 0;
-      q.auto = 0;
-      q.sig = null;
+      if (q.phase !== 'held') {
+        L.pts.forEach(function (p) {
+          if (p.t !== null) q.ink.push({ x: p.x, y: p.y, at: Math.min(p.t, now - INK_DRY[1]), stroke: -1 - p.stroke, w: p.w });
+          p.t = null;
+        });
+        q.written = 0;
+        q.phase = 'held';
+      }
       tx = local.x / s;
       ty = local.y / s;
       down = true;
+      follow = 1;
     } else {
-      // The signature: glide in lifted, sign stroke by stroke, box the V, then rest.
-      var plan = signaturePlan(), SH = Math.min(34, (W * 0.7) / SIG_ASPECT);
-      var ox = W / 2 - (SH * SIG_ASPECT) / 2, oy = 58;
-      var place = function (p) { return [ox + p.x * SH, oy + p.y * SH, p.w * SH * 0.75]; };
-      var total = SIG_LEAD + SIG_HOLD;
-      plan.forEach(function (st, i) { total += st.len / SIG_SPEED + (i ? SIG_AIR : 0); });
-      if (!q.signed) q.auto += dt;
-      if (!q.signed && q.auto > total) {
-        q.signed = true;
-        try { sessionStorage.setItem('signed', '1'); } catch (e) {}
-        // The ink dries at once and fades over two seconds as the link comes in.
-        q.ink.forEach(function (p) { p.at = Math.min(p.at, now - 7); });
-        revealSite(true);
+      if (q.phase === 'held') q.phase = 'home';
+      if (q.phase === 'home') {
+        tx = start.x;
+        ty = start.y;
+        down = false;
+        if (Math.hypot(tx - q.x, ty - q.y) < 1) q.phase = 'write';
       }
-      var k = q.signed ? Infinity : q.auto, where = null;
-      if (k < SIG_LEAD) {
-        where = place(plan[0].pts[0]);
-      } else {
-        k -= SIG_LEAD;
-        for (var i = 0; i < plan.length && !where; i++) {
-          var dur = plan[i].len / SIG_SPEED;
-          if (k < dur) {
-            var nib = place(alongStroke(plan[i], k * SIG_SPEED));
-            where = nib;
-            down = signing = true;
-            // Ink every traced point passed since the last frame, then the nib itself.
-            if (!q.sig || q.sig.stroke !== i) {
-              q.sig = { stroke: i, a: -1 };
-              q.stroke++;
-            }
-            plan[i].pts.forEach(function (p) {
-              if (p.at > q.sig.a && p.at <= k * SIG_SPEED) {
-                var c = place(p);
-                q.ink.push({ x: c[0], y: c[1], at: now, stroke: q.stroke, w: c[2] });
-              }
-            });
-            q.sig.a = k * SIG_SPEED;
-            q.ink.push({ x: nib[0], y: nib[1], at: now, stroke: q.stroke, w: nib[2] });
-            break;
-          }
-          k -= dur;
-          if (i < plan.length - 1) {
-            if (k < SIG_AIR) {
-              var e = place(plan[i].pts[plan[i].pts.length - 1]), b2 = place(plan[i + 1].pts[0]), f = k / SIG_AIR;
-              where = [e[0] + (b2[0] - e[0]) * f, e[1] + (b2[1] - e[1]) * f];
-            }
-            k -= SIG_AIR;
-          }
-        }
-        if (!where) {
-          var end = plan[plan.length - 1].pts, rest = place(end[end.length - 1]);
-          where = [rest[0] + 10, rest[1] - 8];
+      if (q.phase === 'write') {
+        q.written = Math.min(L.total, q.written + SCRIBBLE_SPEED * dt);
+        L.pts.forEach(function (p) { if (p.t === null && p.at <= q.written) p.t = now; });
+        var nibAt = alongLine(L, q.written);
+        tx = nibAt.x;
+        ty = nibAt.y;
+        down = !nibAt.air;
+        writing = true;
+        follow = 1;
+        if (q.written >= L.total) {
+          q.phase = 'rest';
+          q.doneAt = now;
         }
       }
-      tx = where[0];
-      ty = where[1];
+      if (q.phase === 'rest') {
+        tx = end.x;
+        ty = end.y;
+        down = true;
+      }
     }
-    if (held) q.idle = 0;
-    var follow = held || signing ? 1 : 1 - Math.pow(1e-3, dt);
     var nx = q.x + (tx - q.x) * follow, ny = q.y + (ty - q.y) * follow;
     var vx = dt ? (nx - q.x) / dt : 0;
     var wasDown = q.lift < 0.15;
-    q.lift += ((down ? 0 : 1) - q.lift) * (1 - Math.pow(signing ? 1e-9 : 1e-4, dt));
+    q.lift += ((down ? 0 : 1) - q.lift) * (1 - Math.pow(writing ? 1e-9 : 1e-4, dt));
     q.lean += (Math.max(-0.3, Math.min(0.3, vx * 0.004)) - q.lean) * (1 - Math.pow(0.01, dt));
     if (held && q.lift < 0.15) {
       if (!wasDown) q.stroke++;
@@ -741,21 +751,45 @@
     }
     q.x = nx;
     q.y = ny;
-    q.ink = q.ink.filter(function (p) { return now - p.at < 9; }).slice(-2500);
+    q.ink = q.ink.filter(function (p) { return now - p.at < INK_GONE[1]; }).slice(-2500);
+    q.blots = q.blots.filter(function (b) { return now - b.at < INK_GONE[1] + 0.5; });
 
     // Ink: wet, drying, fading. Dry ink is ground; the wet line is the object of interest.
     pen.lineCap = 'round';
     for (var i = 1; i < q.ink.length; i++) {
-      var p0 = q.ink[i - 1], p1 = q.ink[i];
+      var p0 = q.ink[i - 1], p1 = q.ink[i], age = now - p1.at;
       if (p0.stroke !== p1.stroke) continue;
-      var age = now - p1.at, dry = smooth(1.2, 3, age), fade = smooth(5, 9, age);
-      pin.hot = dry < 0.5;
-      line(p0.x, p0.y, p1.x, p1.y, (p0.w + p1.w) / 2, INK + (PAGE - INK) * (0.4 * dry + 0.6 * fade));
+      pin.hot = age < 1;
+      line(p0.x, p0.y, p1.x, p1.y, (p0.w + p1.w) / 2, INK + (PAGE - INK) * inkFade(age));
+    }
+    // The scribbled line: it dries like any ink, but stays.
+    for (i = 1; i < L.pts.length; i++) {
+      var a0 = L.pts[i - 1], a1 = L.pts[i];
+      if (a1.t === null || a0.stroke !== a1.stroke) continue;
+      var dried = now - a1.t;
+      pin.hot = dried < 1;
+      line(a0.x, a0.y, a1.x, a1.y, (a0.w + a1.w) / 2, INK + (PAGE - INK) * 0.25 * smooth(INK_DRY[0], INK_DRY[1], dried));
     }
     pen.lineCap = 'butt';
+    // Blots: a drop lands and spreads into a ragged pool with a few splashes
+    // thrown clear, then dries and fades like the rest of the ink.
+    q.blots.forEach(function (b) {
+      var age = now - b.at, grow = 1 - Math.pow(1 - Math.min(1, age / 0.35), 3), tone = INK + (PAGE - INK) * inkFade(age - 0.5);
+      var edge = [];
+      for (var k = 0; k < 16; k++) {
+        var a = (k / 16) * Math.PI * 2, r = b.r * grow * (0.8 + 0.4 * hash(b.seed, k));
+        edge.push([b.x + Math.cos(a) * r, b.y + Math.sin(a) * r * 0.8]);
+      }
+      pin.hot = age < 1.5;
+      poly(edge, tone);
+      for (var k2 = 0; k2 < 4; k2++) {
+        var sa = hash(b.seed, 40 + k2) * Math.PI * 2, sd = b.r * (1.3 + 0.7 * hash(b.seed, 50 + k2)) * grow;
+        dot(b.x + Math.cos(sa) * sd, b.y + Math.sin(sa) * sd * 0.8, b.r * 0.18 * grow * (0.6 + hash(b.seed, 60 + k2)), tone);
+      }
+    });
 
-    // The pen, leaning up and to the right, lifting off the page when it is not writing.
-    // The pen is drawn in its own units, scaled by PS to sit with the signature.
+    // The pen, leaning up and to the right, lifting off the page when it is not
+    // writing. Drawn in its own units, scaled by PS.
     var PS = 0.7, lift = q.lift * 5 * PS, ang = 0.55 + q.lean;
     var dx = Math.sin(ang) * PS, dy = -Math.cos(ang) * PS, px = Math.cos(ang) * PS, py = Math.sin(ang) * PS;
     var nib = [q.x, q.y - lift];
@@ -767,7 +801,7 @@
     // Its shadow, on a light page: joined to the nib while writing, apart when lifted.
     if (PAGE) {
       var sa = ang + 0.45, sdx = Math.sin(sa), sdy = -Math.cos(sa), spx = Math.cos(sa), spy = Math.sin(sa);
-      var sb = [q.x + q.lift * 6 * PS, q.y + q.lift * 3 * PS];
+      var sb = [q.x + lift * 1.2, q.y + lift * 0.6];
       pin.hot = false;
       poly([
         [sb[0], sb[1]],
@@ -794,16 +828,20 @@
     dot(s1[0], s1[1], 0.7 * PS, 0.05);
     pin.hot = false;
     pin.x = pin.y = 0;
-    return kit.read();
+    var out = kit.read();
+    out.busy = q.phase === 'write' || q.phase === 'home' || now - q.doneAt < INK_DRY[1] || q.ink.length > 0 || q.blots.length > 0 ||
+      Math.abs(tx - q.x) + Math.abs(ty - q.y) > 0.05 || Math.abs((down ? 0 : 1) - q.lift) > 0.01 || Math.abs(q.lean) > 0.002;
+    return out;
   }
 
   // ---- chef's hat (Food): a toque on the counter with a rat under it. The
   // pointer is a lamp: over the hat, the cloth glows and the rat's shadow
   // shows through, standing up and sniffing at the light. A click lifts the
-  // hat off it; another puts it back. Now and then the hat hops on its own. ----
+  // hat up and aside; another puts it back. While the page is awake, the hat
+  // now and then hops on its own. ----
 
-  var toque = { lift: 0, vl: 0, tilt: 0, vt: 0, lit: 0, open: false, hover: false, face: 1, hop: -1, light: null, cx: 0, s: 1 };
-  var HAT_FLOOR = 92, HAT_LIFT = 40, HAT_TOP = 57;
+  var toque = { lift: 0, vl: 0, tilt: 0, vt: 0, lit: 0, open: false, hover: false, face: 1, hop: -1, light: null, cx: 0, floor: 0, s: 1 };
+  var HAT_LIFT = 15, HAT_ASIDE = 32, HAT_TOP = 57;
   var CROWN = 15, BAND = 12.5, PLEATS = 9;
   var PUFFS = [[-14, -35, 8], [14, -35, 8], [-8, -43, 9.5], [8, -43, 9.5], [0, -47, 9], [0, -36, 9.5]];
   // Fold creases on the puff: from, control, to.
@@ -811,8 +849,8 @@
     [8, -30, 13, -34, 18, -40], [0, -30, 0.5, -40, -1, -50]];
 
   function overHat(x, y) {
-    var top = HAT_FLOOR - HAT_TOP - toque.lift * HAT_LIFT;
-    return Math.abs(x - toque.cx) < 23 && y > top && y < HAT_FLOOR + 1;
+    var top = toque.floor - HAT_TOP - toque.lift * HAT_LIFT;
+    return x > toque.cx - 23 && x < toque.cx + 23 + toque.lift * HAT_ASIDE && y > top && y < toque.floor + 1;
   }
 
   // The toque's outline in its own units (the band's foot at 0, y up negative):
@@ -899,10 +937,11 @@
   }
 
   function hatScene(w, h) {
-    var kit = canvasKit(w, h), pen = kit.pen, pin = kit.pin, ctx = kit.ctx;
-    var s = h / 100, W = w / s, dt = frameTime(), react = !still, now = performance.now() / 1000;
+    var s = unit(20), kit = canvasKit(w, h, s), pen = kit.pen, pin = kit.pin, ctx = kit.ctx;
+    var W = w / s, dt = frameTime(), react = !still, now = performance.now() / 1000;
     var PAGE = root.classList.contains('light') ? 1 : 0, EDGE = PAGE ? 0.02 : 0.75;
-    var T = toque, cx = W / 2, FLOOR = HAT_FLOOR;
+    var T = toque, cx = W / 2, FLOOR = h / s - 6;
+    T.floor = FLOOR;
     T.cx = cx;
     T.s = s;
     var p = react && local ? { x: local.x / s, y: local.y / s } : null;
@@ -912,7 +951,7 @@
 
     // The hat on a spring: it lifts with a lean, lands with a bounce, and
     // hops now and then while the rat shifts under it.
-    var target = T.open ? 1 : 0, lean = T.open ? -0.14 : 0;
+    var target = T.open ? 1 : 0, lean = T.open ? 0.18 : 0;
     if (still) {
       T.lift = target;
       T.tilt = lean;
@@ -961,7 +1000,7 @@
     if (PAGE) {
       pen.fillStyle = rgb(0.62);
       pen.beginPath();
-      pen.ellipse(cx * s, (FLOOR + 1.2) * s, 21 * (1 - T.lift * 0.35) * s, 1.6 * s, 0, 0, Math.PI * 2);
+      pen.ellipse((cx + T.lift * HAT_ASIDE) * s, (FLOOR + 1.2) * s, 21 * (1 - T.lift * 0.35) * s, 1.6 * s, 0, 0, Math.PI * 2);
       pen.fill();
     }
     if (T.lit > 0.01 && T.light && !PAGE) {
@@ -984,14 +1023,14 @@
     // told by its shading: a fluted crown of lit and shaded pleats, a band
     // rounding at both edges, and a puff that overhangs it, gathered into
     // folds and casting a shadow on the pleats beneath. ----
-    var hy = FLOOR - T.lift * HAT_LIFT, lw = 1 / s;
+    var hx = cx + T.lift * HAT_ASIDE, hy = FLOOR - T.lift * HAT_LIFT, lw = 1 / s;
     function place(g) {
-      g.translate(cx * s, hy * s);
+      g.translate(hx * s, hy * s);
       g.rotate(T.tilt);
       g.scale(s, s);
     }
     pin.hot = true;
-    pin.x = Math.round(cx * s);
+    pin.x = Math.round(hx * s);
     pin.y = Math.round(hy * s);
     pen.save();
     place(pen);
@@ -1096,7 +1135,7 @@
     // falls on it, away from the light and softened by a wider faint copy.
     // Painted only on the picture, so the hat keeps its dither pin. ----
     if (T.lit > 0.01 && T.light) {
-      var dx = T.light.x - cx, dy = T.light.y - hy, ct = Math.cos(T.tilt), st = Math.sin(T.tilt);
+      var dx = T.light.x - hx, dy = T.light.y - hy, ct = Math.cos(T.tilt), st = Math.sin(T.tilt);
       var lx = dx * ct + dy * st, ly = -dx * st + dy * ct;
       ctx.save();
       place(ctx);
@@ -1109,7 +1148,7 @@
       ctx.globalAlpha = T.lit * 0.9;
       ctx.fillStyle = glow;
       ctx.fillRect(-30, -70, 60, 80);
-      var rx = ratX - cx, ox = Math.max(-5, Math.min(5, (rx - lx) * 0.15)), oy = Math.max(-3, Math.min(3, (-14 - ly) * 0.08));
+      var rx = ratX - hx, ox = Math.max(-5, Math.min(5, (rx - lx) * 0.15)), oy = Math.max(-3, Math.min(3, (-14 - ly) * 0.08));
       [[1.12, 0.35], [1.04, 0.9]].forEach(function (pass) {
         ctx.globalAlpha = T.lit * pass[1];
         drawRat(ctx, rx + ox, oy, 1, Object.assign({}, rat, { sc: rat.sc * pass[0], sil: 0.06, whisker: 0.06 }), EDGE);
@@ -1118,14 +1157,17 @@
     }
     pin.hot = false;
     pin.x = pin.y = 0;
-    return kit.read();
+    var out = kit.read();
+    out.busy = Math.abs(target - T.lift) + Math.abs(T.vl) > 0.001 || Math.abs(lean - T.tilt) + Math.abs(T.vt) > 0.001 ||
+      Math.abs((T.hover && !T.open ? 1 : 0) - T.lit) > 0.01;
+    return out;
   }
 
-  // ---- coffee: a cup on its saucer, raymarched. It tilts towards the pointer;
+  // ---- coffee: a cup on its saucer, raymarched. It tilts towards a pointer over it;
   // the coffee stays level and sloshes a little behind. Steam rises in world
-  // space and leans in the wind of the pointer. ----
+  // space, straight up from the coffee wherever the cup leans. ----
 
-  var cup = { roll: 0, pitch: 0, yaw: 0, vr: 0, vp: 0, vy: 0, sr: 0, sp: 0, vsr: 0, vsp: 0, steamWind: 0, lastX: null };
+  var cup = { roll: 0, pitch: 0, yaw: 0, vr: 0, vp: 0, vy: 0, sr: 0, sp: 0, vsr: 0, vsp: 0 };
 
   // Signed distance to the cup's parts, in cup space (y up, saucer top at 0).
   // Returns the distance; the part it hit is left in `part`.
@@ -1164,12 +1206,19 @@
   function toCup(m, v) { return [m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2], m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2], m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2]]; }
   function toWorld(m, v) { return [vdot(m[0], v), vdot(m[1], v), vdot(m[2], v)]; }
 
-  function coffeeScene(w, h, t, ox, oy) {
+  function coffeeScene(w, h, t) {
     var dt = frameTime(), react = !still;
     var PAGE = root.classList.contains('light') ? 1 : 0;
 
-    // The cup springs towards the pointer with a little overshoot.
-    var tr = react ? -ox * 0.7 : 0, tp = react ? oy * 0.6 : 0, ty = react ? ox * 0.9 : 0;
+    // The cup springs towards the pointer with a little overshoot, but only a
+    // pointer over the picture moves it: reading the page below leaves the cup
+    // standing, and it rights itself when the pointer leaves.
+    var ax = 0, ay = 0;
+    if (react && local) {
+      ax = Math.max(-0.5, Math.min(0.5, (local.x - w / 2) / (h * 2.5)));
+      ay = Math.max(-0.5, Math.min(0.5, local.y / h - 0.5));
+    }
+    var tr = -ax * 0.7, tp = ay * 0.6, ty = ax * 0.9;
     var ar = 60 * (tr - cup.roll) - 9 * cup.vr, ap = 60 * (tp - cup.pitch) - 9 * cup.vp;
     cup.vr += ar * dt;
     cup.vp += ap * dt;
@@ -1182,10 +1231,6 @@
     cup.vsp += (-55 * cup.sp - 2.2 * cup.vsp - 0.5 * ap) * dt;
     cup.sr = Math.max(-0.35, Math.min(0.35, cup.sr + cup.vsr * dt));
     cup.sp = Math.max(-0.35, Math.min(0.35, cup.sp + cup.vsp * dt));
-    var px = local ? local.x : null;
-    if (react && px !== null && cup.lastX !== null) cup.steamWind += (px - cup.lastX) * 0.02;
-    cup.lastX = react ? px : null;
-    cup.steamWind *= Math.pow(0.3, dt);
 
     var R = rotation(cup.roll, cup.pitch, cup.yaw);
     var level = toCup(R, vnorm([Math.sin(-cup.sr), Math.cos(cup.sr) * Math.cos(cup.sp), Math.sin(cup.sp)]));
@@ -1196,7 +1241,7 @@
     var eye = [0, target[1] + dist * Math.sin(el), dist * Math.cos(el)];
     var fwd = vnorm(vsub(target, eye)), right = vnorm(vcross(fwd, [0, 1, 0])), up = vcross(right, fwd);
     // Steam top to saucer rim spans about 0.57 foc, plus room to tilt.
-    var foc = h * 1.35, cx = w / 2, cy = h * 0.47;
+    var foc = h * 1.35, cx = w / 2, cy = h * 0.56;
     var LIGHT = vnorm([-0.6, 0.8, 0.45]), lightCup = toCup(R, LIGHT);
     var eyeCup = toCup(R, eye);
 
@@ -1205,88 +1250,100 @@
       var d = vsub(p, eye), z = vdot(d, fwd);
       return [cx + (foc * vdot(d, right)) / z, cy - (foc * vdot(d, up)) / z];
     }
-    var c0 = project([0, 0.4, 0]), reach = foc * 2.6 / dist;
-    var x0 = Math.max(0, Math.floor(c0[0] - reach)), x1 = Math.min(w, Math.ceil(c0[0] + reach));
-    var y0 = Math.max(0, Math.floor(c0[1] - reach)), y1 = Math.min(h, Math.ceil(c0[1] + reach));
+    // The cup and saucer are only ray-traced again once the pose has moved;
+    // a still cup reuses its last image and only the steam is redrawn over it.
+    var pose = [cup.roll, cup.pitch, cup.yaw, cup.sr, cup.sp], cache = cup.cache;
+    var kept = cache && cache.w === w && cache.h === h && cache.page === PAGE &&
+      pose.every(function (v, k) { return Math.abs(v - cache.pose[k]) < 0.002; });
+    if (kept) {
+      lum = cache.lum.slice();
+      alpha = cache.alpha.slice();
+      part1 = cache.part1;
+    } else {
+      var c0 = project([0, 0.4, 0]), reach = foc * 2.6 / dist;
+      var x0 = Math.max(0, Math.floor(c0[0] - reach)), x1 = Math.min(w, Math.ceil(c0[0] + reach));
+      var y0 = Math.max(0, Math.floor(c0[1] - reach)), y1 = Math.min(h, Math.ceil(c0[1] + reach));
 
-    for (var y = y0; y < y1; y++) {
-      for (var x = x0; x < x1; x++) {
-        var rdw = vnorm(vadd(fwd, vadd(vmul(right, (x + 0.5 - cx) / foc), vmul(up, -(y + 0.5 - cy) / foc))));
-        var rd = toCup(R, rdw);
-        // Bounding sphere around everything, radius 1.8.
-        var b = vdot(eyeCup, rd), cc = vdot(eyeCup, eyeCup) - 3.24, disc = b * b - cc;
-        if (disc < 0) continue;
-        var tt = -b - Math.sqrt(disc), tmax = -b + Math.sqrt(disc), hit = false, p;
-        for (var k = 0; k < 64 && tt < tmax; k++) {
-          p = vadd(eyeCup, vmul(rd, tt));
-          var d = cupSDF(p, surface);
-          if (d < 0.002) { hit = true; break; }
-          tt += d;
-        }
-        if (!hit) continue;
-        var i = y * w + x, which = part, e = 0.002;
-        var n = vnorm([
-          cupSDF([p[0] + e, p[1], p[2]], surface) - cupSDF([p[0] - e, p[1], p[2]], surface),
-          cupSDF([p[0], p[1] + e, p[2]], surface) - cupSDF([p[0], p[1] - e, p[2]], surface),
-          cupSDF([p[0], p[1], p[2] + e], surface) - cupSDF([p[0], p[1], p[2] - e], surface)
-        ]);
-        var diff = Math.max(0, vdot(n, lightCup)), facing = Math.abs(vdot(n, rd));
-        var refl = vsub(lightCup, vmul(n, 2 * vdot(lightCup, n))), spec = Math.pow(Math.max(0, vdot(refl, rd)), 40);
-        var ao = Math.max(0, Math.min(1, 0.35 + 0.65 * cupSDF(vadd(p, vmul(n, 0.12)), surface) / 0.12));
-        var v;
-        if (which === 3) {
-          // A flat white: dark coffee, a crema ring at the wall, a poured heart, a glint.
-          var wall = -Math.max((Math.hypot(p[0], p[2]) - (0.55 + 0.16 * p[1])) * 0.987, 0.16 - p[1]);
-          var hu = p[0] / 0.34, hv = 0.25 - p[2] / 0.34, hr = hu * hu + hv * hv - 1;
-          var heart = hr * hr * hr - hu * hu * hv * hv * hv < 0;
-          v = (heart ? 0.85 : 0.02) + 0.5 * Math.exp(-wall / 0.06) + spec;
-        } else {
-          var shadow = 1;
-          if (which === 2) {
-            // One soft shadow march towards the light, for the saucer only.
-            for (var st = 0.05, sk = 0; sk < 16 && st < 2; sk++) {
-              var sd = cupSDF(vadd(p, vmul(lightCup, st)), surface);
-              if (part !== 2) shadow = Math.min(shadow, 6 * sd / st);
-              st += Math.max(0.03, sd);
-            }
-            shadow = Math.max(0.15, shadow);
+      for (var y = y0; y < y1; y++) {
+        for (var x = x0; x < x1; x++) {
+          var rdw = vnorm(vadd(fwd, vadd(vmul(right, (x + 0.5 - cx) / foc), vmul(up, -(y + 0.5 - cy) / foc))));
+          var rd = toCup(R, rdw);
+          // Bounding sphere around everything, radius 1.8.
+          var b = vdot(eyeCup, rd), cc = vdot(eyeCup, eyeCup) - 3.24, disc = b * b - cc;
+          if (disc < 0) continue;
+          var tt = -b - Math.sqrt(disc), tmax = -b + Math.sqrt(disc), hit = false, p;
+          for (var k = 0; k < 64 && tt < tmax; k++) {
+            p = vadd(eyeCup, vmul(rd, tt));
+            var d = cupSDF(p, surface);
+            if (d < 0.002) { hit = true; break; }
+            tt += d;
           }
-          v = 0.16 + 0.78 * diff * shadow * ao + 0.5 * spec * shadow + (1 - PAGE) * 0.5 * Math.pow(1 - facing, 4);
+          if (!hit) continue;
+          var i = y * w + x, which = part, e = 0.002;
+          var n = vnorm([
+            cupSDF([p[0] + e, p[1], p[2]], surface) - cupSDF([p[0] - e, p[1], p[2]], surface),
+            cupSDF([p[0], p[1] + e, p[2]], surface) - cupSDF([p[0], p[1] - e, p[2]], surface),
+            cupSDF([p[0], p[1], p[2] + e], surface) - cupSDF([p[0], p[1], p[2] - e], surface)
+          ]);
+          var diff = Math.max(0, vdot(n, lightCup)), facing = Math.abs(vdot(n, rd));
+          var refl = vsub(lightCup, vmul(n, 2 * vdot(lightCup, n))), spec = Math.pow(Math.max(0, vdot(refl, rd)), 40);
+          var ao = Math.max(0, Math.min(1, 0.35 + 0.65 * cupSDF(vadd(p, vmul(n, 0.12)), surface) / 0.12));
+          var v;
+          if (which === 3) {
+            // A flat white: dark coffee, a crema ring at the wall, a poured heart, a glint.
+            var wall = -Math.max((Math.hypot(p[0], p[2]) - (0.55 + 0.16 * p[1])) * 0.987, 0.16 - p[1]);
+            var hu = p[0] / 0.34, hv = 0.25 - p[2] / 0.34, hr = hu * hu + hv * hv - 1;
+            var heart = hr * hr * hr - hu * hu * hv * hv * hv < 0;
+            v = (heart ? 0.85 : 0.02) + 0.5 * Math.exp(-wall / 0.06) + spec;
+          } else {
+            var shadow = 1;
+            if (which === 2) {
+              // One soft shadow march towards the light, for the saucer only.
+              for (var st = 0.05, sk = 0; sk < 16 && st < 2; sk++) {
+                var sd = cupSDF(vadd(p, vmul(lightCup, st)), surface);
+                if (part !== 2) shadow = Math.min(shadow, 6 * sd / st);
+                st += Math.max(0.03, sd);
+              }
+              shadow = Math.max(0.15, shadow);
+            }
+            v = 0.16 + 0.78 * diff * shadow * ao + 0.5 * spec * shadow + (1 - PAGE) * 0.5 * Math.pow(1 - facing, 4);
+          }
+          lum[i] = Math.min(1, v);
+          alpha[i] = 1;
+          part1[i] = which;
+          depth[i] = tt;
         }
-        lum[i] = Math.min(1, v);
-        alpha[i] = 1;
-        part1[i] = which;
-        depth[i] = tt;
       }
+
+      // Contour lines where the part changes, the depth jumps, or the cup meets the page.
+      var outline = lum.slice();
+      for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+          i = y * w + x;
+          if (!alpha[i]) continue;
+          var edge = false;
+          [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (o) {
+            var nx = x + o[0], ny = y + o[1];
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) return;
+            var j = ny * w + nx;
+            if (!alpha[j]) { if (PAGE) edge = true; return; }
+            if (part1[j] !== part1[i] && part1[i] !== 3 && part1[j] !== 3) edge = true;
+            if (depth[j] - depth[i] > 0.15) edge = true;
+          });
+          if (edge) outline[i] = 0.04;
+        }
+      }
+      lum = outline;
+      cup.cache = { w: w, h: h, page: PAGE, pose: pose, lum: lum.slice(), alpha: alpha.slice(), part1: part1 };
     }
 
-    // Contour lines where the part changes, the depth jumps, or the cup meets the page.
-    var outline = lum.slice();
-    for (y = y0; y < y1; y++) {
-      for (x = x0; x < x1; x++) {
-        i = y * w + x;
-        if (!alpha[i]) continue;
-        var edge = false;
-        [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (o) {
-          var nx = x + o[0], ny = y + o[1];
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) return;
-          var j = ny * w + nx;
-          if (!alpha[j]) { if (PAGE) edge = true; return; }
-          if (part1[j] !== part1[i] && part1[i] !== 3 && part1[j] !== 3) edge = true;
-          if (depth[j] - depth[i] > 0.15) edge = true;
-        });
-        if (edge) outline[i] = 0.04;
-      }
-    }
-    lum = outline;
-
-    // Steam: wisps rising straight up in world space from the coffee, leaning in the wind.
+    // Steam: wisps rising straight up in world space from the coffee.
     var top = toWorld(R, [0, 1.12, 0]), ink = PAGE ? 0 : 1;
     for (var wisp = 0; wisp < 3; wisp++) {
       for (var j = 0; j < 60; j++) {
         var hgt = j / 60, ph = wisp * 2.1;
         var life = Math.sin(Math.PI * hgt) * (0.6 + 0.4 * Math.sin(t * 0.8 + ph));
-        var sx = top[0] + (wisp - 1) * 0.18 + Math.sin(hgt * 7 - t * 1.6 + ph) * 0.1 * (0.4 + hgt) + cup.steamWind * hgt * hgt;
+        var sx = top[0] + (wisp - 1) * 0.18 + Math.sin(hgt * 7 - t * 1.6 + ph) * 0.1 * (0.4 + hgt);
         var sp = project([sx, top[1] + 0.1 + hgt * 1.3, top[2] + Math.cos(hgt * 5 + ph) * 0.1]);
         var rr = Math.max(1, (0.05 + hgt * 0.07) * foc / dist);
         for (var yy = Math.max(0, Math.floor(sp[1] - rr)); yy < Math.min(h, sp[1] + rr); yy++) {
@@ -1305,14 +1362,24 @@
     // Obra Dinn: the cup is the object of interest (Bayer), the saucer is ground (blue noise).
     var data = new Uint8ClampedArray(w * h * 4).fill(8);
     for (i = 0; i < part1.length; i++) if (part1[i] === 1 || part1[i] === 3) data[i * 4 + 1] = 24;
-    return { lum: lum, alpha: alpha, mask: { data: data, pins: [{ x: 0, y: 0, hot: false }, { x: 0, y: 0, hot: true }] } };
+    // The steam never rests, so the cup keeps the loop running; once the cup
+    // stands still, a frame costs only the steam and the dither over its kept
+    // image, and the steam, drifting slowly, does with half the frames.
+    var moving = Math.abs(cup.vr) + Math.abs(cup.vp) + Math.abs(cup.vy) + Math.abs(cup.vsr) + Math.abs(cup.vsp) +
+      Math.abs(tr - cup.roll) + Math.abs(tp - cup.pitch) + Math.abs(ty - cup.yaw) + Math.abs(cup.sr) + Math.abs(cup.sp);
+    return {
+      lum: lum,
+      alpha: alpha,
+      mask: { data: data, pins: [{ x: 0, y: 0, hot: false }, { x: 0, y: 0, hot: true }] },
+      busy: true,
+      calm: moving < 0.002
+    };
   }
 
-  var banner = null, clock = 0, lastBanner = 0;
+  var banner = null, clock = 0, lastBanner = 0, busy = true, calm = false, onScreen = true, stripX = 0;
 
   function drawBanner() {
     var view = pictureView();
-    if (view !== 'pen') revealSite(false);
     if (!view) return;
     // The almond tree grows at the foot of the page; everything else heads it.
     if (!banner) {
@@ -1326,33 +1393,64 @@
       } else {
         document.body.insertBefore(banner, document.body.firstChild);
       }
+      // Scrolled out of sight, the picture stops drawing until it is back.
+      new IntersectionObserver(function (entries) {
+        onScreen = entries[entries.length - 1].isIntersecting;
+        wake();
+      }).observe(banner);
     }
     var w = Math.ceil(banner.clientWidth / PX), h = Math.ceil(banner.clientHeight / PX);
+    var bw = STRIP[view] ? Math.min(w, Math.ceil(STRIP[view] * h)) : w;
+    stripX = Math.floor((w - bw) / 2);
     var ox = still ? 0 : pointer.x - 0.5, oy = still ? 0 : pointer.y - 0.5;
-    var c = colours(), pic = SCENE_OF[view](w, h, clock, ox, oy);
+    var c = colours(), pic = SCENE_OF[view](bw, h, clock, ox, oy);
     // Bright stays light in both themes; the page shows through where nothing is drawn.
-    paint(banner, dither(pic.lum, w, h, pic.mask), w, h, c.light, c.dark, dither(pic.alpha, w, h));
+    paint(banner, w, h, stripX, bw, dither(pic.lum, bw, h, pic.mask), c.light, c.dark, dither(pic.alpha, bw, h));
+    busy = !!pic.busy;
+    calm = !!pic.calm;
   }
 
   // ---- one loop for everything that moves ----
+  // It runs only while something is moving: a picture still growing, signing,
+  // swinging or settling, or the pointer still easing in. Once all of that has
+  // come to rest it stops, and the page costs nothing until the next input.
 
   var looping = false;
 
   function loop(now) {
     pointer.x += (pointer.tx - pointer.x) * 0.08;
     pointer.y += (pointer.ty - pointer.y) * 0.08;
-    if (now - lastBanner > 33) {
+    var settling = Math.abs(pointer.tx - pointer.x) + Math.abs(pointer.ty - pointer.y) > 0.002;
+    // 30 frames a second, or 15 while all that moves is the coffee's steam.
+    if (now - lastBanner > (calm ? 66 : 33)) {
       clock = now / 1000;
       lastBanner = now;
       drawBanner();
     }
-    requestAnimationFrame(loop);
+    if (!onScreen || !(busy || settling)) {
+      looping = false;
+    } else if (calm && !settling) {
+      // Between steam frames, sleep rather than wake on every display refresh.
+      setTimeout(function () { requestAnimationFrame(loop); }, Math.max(0, lastBanner + 62 - now));
+    } else {
+      requestAnimationFrame(loop);
+    }
   }
 
   function wake() {
-    if (looping || still || !pictureView()) return;
+    if (looping || still || !onScreen || !pictureView()) return;
     looping = true;
+    busy = true;
+    // The first frame back takes no time step, so nothing jumps after a rest.
+    lastFrame = 0;
     requestAnimationFrame(loop);
+  }
+
+  // A repaint from outside the loop (theme, size, blue noise arriving), which
+  // may also set things moving again.
+  function refresh() {
+    drawBanner();
+    wake();
   }
 
   addEventListener('pointermove', function (event) {
@@ -1362,9 +1460,10 @@
     if (banner) {
       var rect = banner.getBoundingClientRect();
       if (event.clientY >= rect.top && event.clientY < rect.bottom) {
-        local = { x: (event.clientX - rect.left) / PX, y: (event.clientY - rect.top) / PX };
+        local = { x: (event.clientX - rect.left) / PX - stripX, y: (event.clientY - rect.top) / PX };
       }
     }
+    wake();
   }, { passive: true });
 
   // A click on the chef's hat lifts it or puts it back. Hit-tested here rather
@@ -1372,22 +1471,39 @@
   document.addEventListener('click', function (event) {
     if (event.target !== banner || pictureView() !== 'hat') return;
     var rect = banner.getBoundingClientRect(), u = toque.s * PX;
-    if (!overHat((event.clientX - rect.left) / u, (event.clientY - rect.top) / u)) return;
+    if (!overHat(((event.clientX - rect.left) / PX - stripX) / toque.s, (event.clientY - rect.top) / u)) return;
     toque.open = !toque.open;
     if (still) drawBanner();
+    wake();
   });
 
-  root.addEventListener('pointerleave', function () { local = null; });
+  // A click on the Text picture lets a blot of ink fall from the nib.
+  document.addEventListener('click', function (event) {
+    if (event.target !== banner || pictureView() !== 'pen' || still) return;
+    var rect = banner.getBoundingClientRect(), u = quill.s * PX;
+    quill.blots.push({
+      x: (event.clientX - rect.left) / u,
+      y: (event.clientY - rect.top) / u,
+      r: 4.5 + Math.random() * 2,
+      seed: Math.floor(Math.random() * 1e6),
+      at: performance.now() / 1000
+    });
+    wake();
+  });
+
+  root.addEventListener('pointerleave', function () {
+    local = null;
+    wake();
+  });
 
   document.addEventListener('DOMContentLoaded', function () {
-    drawBanner();
-    wake();
+    refresh();
     // The theme lives on <html>; a switch repaints in the other colours.
-    new MutationObserver(drawBanner).observe(root, { attributes: true, attributeFilter: ['class'] });
+    new MutationObserver(refresh).observe(root, { attributes: true, attributeFilter: ['class'] });
     var resized;
     addEventListener('resize', function () {
       clearTimeout(resized);
-      resized = setTimeout(drawBanner, 150);
+      resized = setTimeout(refresh, 150);
     });
   });
 })();
