@@ -8,7 +8,7 @@ import hashlib
 import re
 import shutil
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 
@@ -213,9 +213,26 @@ def headers_file():
     return "\n".join(
         [
             "/*",
-            "  X-Content-Type-Options: nosniff",
-            "  Referrer-Policy: strict-origin-when-cross-origin",
+            "  ! Access-Control-Allow-Origin",
             f"  Content-Security-Policy: {csp}",
+            "  X-Frame-Options: DENY",
+            "  Referrer-Policy: no-referrer",
+            "  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+            "  Cross-Origin-Opener-Policy: same-origin",
+            "  Cross-Origin-Resource-Policy: same-origin",
+            "",
+        ]
+    )
+
+
+def security_txt():
+    expires = datetime.now(timezone.utc) + timedelta(days=330)
+    return "\n".join(
+        [
+            "Contact: mailto:security@vincentelster.com",
+            f"Expires: {expires.strftime('%Y-%m-%dT%H:%M:%S')}.000Z",
+            "Preferred-Languages: en, de",
+            "Canonical: https://vincentelster.com/.well-known/security.txt",
             "",
         ]
     )
@@ -320,6 +337,9 @@ def main():
     if STATIC.is_dir():
         shutil.copytree(STATIC, DIST / "static")
     (DIST / "_headers").write_text(headers_file(), encoding="utf-8")
+    well_known = DIST / ".well-known"
+    well_known.mkdir(exist_ok=True)
+    (well_known / "security.txt").write_text(security_txt(), encoding="utf-8")
 
     summary = f"built {pages} pages into {DIST.relative_to(ROOT)}/"
     if drafted:
