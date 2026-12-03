@@ -232,6 +232,7 @@ def security_txt():
             "Contact: mailto:security@vincentelster.com",
             f"Expires: {expires.strftime('%Y-%m-%dT%H:%M:%S')}.000Z",
             "Preferred-Languages: en, de",
+            "Policy: https://vincentelster.com/security",
             "Canonical: https://vincentelster.com/.well-known/security.txt",
             "",
         ]
@@ -269,20 +270,24 @@ def main():
         f"<kbd>V</kbd>{escape(SITE_NAME)[1:]}</a></p>"
     )
 
-    missing_meta, missing_body = read(CONTENT / "404.md")
-    missing_title = missing_meta.get("title", "Not found")
-    write(
-        DIST / "404.html",
-        render(
-            template,
-            title=f"{missing_title} — {SITE_NAME}",
-            description=missing_meta.get("description", ""),
-            header=site_header,
-            current="",
-            main=f"      <h1>{escape(missing_title)}</h1>\n{indent(missing_body)}",
-        ),
-    )
-    pages += 1
+    for source, target, fallback in (
+        ("404.md", "404.html", "Not found"),
+        ("security.md", "security/index.html", "Security"),
+    ):
+        page_meta, page_body = read(CONTENT / source)
+        page_title = page_meta.get("title", fallback)
+        write(
+            DIST / target,
+            render(
+                template,
+                title=f"{page_title} — {SITE_NAME}",
+                description=page_meta.get("description", ""),
+                header=site_header,
+                current="",
+                main=f"      <h1>{escape(page_title)}</h1>\n{indent(page_body)}",
+            ),
+        )
+        pages += 1
 
     for section, label, _ in SECTIONS:
         index_meta, index_body = read(CONTENT / section / "index.md")
