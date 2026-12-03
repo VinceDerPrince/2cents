@@ -34,6 +34,14 @@ THEME_SCRIPT = """
   }
 """
 
+# Prerender the three section pages up front, since the keyboard shortcuts
+# never hover, and any other page once its link is hovered (or pressed, on
+# touch), so the click lands on a page that is already built. Hashed into the CSP like
+# THEME_SCRIPT; browsers without Speculation Rules ignore it.
+SPECULATION_RULES = """
+{"prerender": [{"where": {"selector_matches": "nav a"}, "eagerness": "eager"}, {"where": {"and": [{"href_matches": "/*"}, {"not": {"href_matches": "/static/*"}}]}, "eagerness": "moderate"}]}
+"""
+
 DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 TASK = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ?")
@@ -98,6 +106,7 @@ def render(template, *, title, description, header, current, main):
         "title": escape(title),
         "description": escape(description),
         "theme_script": THEME_SCRIPT,
+        "speculation_rules": SPECULATION_RULES,
         "header": header,
         "nav": nav_html(current),
         "main": main,
@@ -201,10 +210,13 @@ def entry_list(posts):
 
 
 def headers_file():
-    digest = hashlib.sha256(THEME_SCRIPT.encode("utf-8")).digest()
+    hashes = " ".join(
+        f"'sha256-{base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode()}'"
+        for script in (THEME_SCRIPT, SPECULATION_RULES)
+    )
     csp = (
         "default-src 'none'; "
-        f"script-src 'self' 'sha256-{base64.b64encode(digest).decode()}'; "
+        f"script-src 'self' {hashes}; "
         "style-src 'self'; "
         "img-src 'self' data:; "
         "manifest-src 'self'; "
