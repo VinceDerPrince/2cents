@@ -19,6 +19,7 @@ CONTENT = ROOT / "content"
 DRAFTS = ROOT / "drafts"
 DIST = ROOT / "dist"
 STATIC = ROOT / "static"
+ICONS = ROOT / "icons"
 INCLUDE_DRAFTS = "--drafts" in sys.argv
 ASSETS = ["style.css", "theme.js", "nav.js", "dither.js", "robots.txt"]
 
@@ -206,6 +207,7 @@ def headers_file():
         f"script-src 'self' 'sha256-{base64.b64encode(digest).decode()}'; "
         "style-src 'self'; "
         "img-src 'self' data:; "
+        "manifest-src 'self'; "
         "base-uri 'none'; "
         "form-action 'none'; "
         "frame-ancestors 'none'"
@@ -339,6 +341,8 @@ def main():
 
     for asset in ASSETS:
         shutil.copy2(ROOT / asset, DIST / asset)
+    for icon in ICONS.iterdir():
+        shutil.copy2(icon, DIST / icon.name)
     if STATIC.is_dir():
         shutil.copytree(STATIC, DIST / "static")
     (DIST / "_headers").write_text(headers_file(), encoding="utf-8")
